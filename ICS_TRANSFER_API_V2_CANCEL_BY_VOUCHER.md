@@ -4,7 +4,7 @@
 
 ```
 POST /api/v2/IcsTransfer/webhook/cancel
-Authorization: Bearer <token>
+Authorization: Bearer <jwt_token>
 Content-Type: application/json
 ```
 
@@ -22,16 +22,17 @@ Cancels the **whole booking**. To cancel a single leg, resend `booking-complete`
 | Field         | Required | Description |
 |---------------|----------|-------------|
 | `number`      | ✅ Yes   | LE booking code (same as `booking-complete`) |
-| `voucherCode` | Only if `number` matches 2+ bookings | Leg voucher code(s) sent in `legs[].voucherCode`. One code or several separated by commas. One matching code is enough. |
+| `voucherCode` | Only if `number` matches 2+ bookings (recommended always) | Leg voucher code(s) sent in `legs[].voucherCode` (one code per leg). One code or several separated by commas. One matching code is enough. If sent, it must match a leg of the booking even when `number` matches a single booking. |
 
 ## Flow
 
 ```
 number
  ├─ not found ──────────────────────► 404
- ├─ 1 booking ──────────────────────► cancel ✅
- └─ 2+ bookings
-      ├─ no voucherCode ────────────► 409
+ ├─ no voucherCode
+ │    ├─ 1 booking ─────────────────► cancel ✅
+ │    └─ 2+ bookings ───────────────► 409
+ └─ voucherCode sent (1 or 2+ bookings)
       └─ match voucherCode with legs
            ├─ 0 booking ────────────► 404
            ├─ 1 booking ────────────► cancel ✅
@@ -44,7 +45,7 @@ number
 |--------|------|
 | `200` | Booking cancelled |
 | `401` | Token invalid or missing |
-| `404` | Booking not found / no leg matches `voucherCode` |
+| `404` | Booking not found / `voucherCode` sent but no leg matches it |
 | `409` | Cannot identify one booking — send `voucherCode` (or a more specific one) |
 | `422` | `number` missing |
 
@@ -71,7 +72,7 @@ Error:
 
 ```bash
 curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <token>" \
+  -H "Authorization: Bearer <jwt_token>" \
   -H "Content-Type: application/json" \
   -d '{ "number": "TC-DPS-000011", "voucherCode": "7SNWFY9S" }'
 ```
