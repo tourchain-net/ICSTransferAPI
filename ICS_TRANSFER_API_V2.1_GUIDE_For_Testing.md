@@ -154,7 +154,7 @@ Creates a new or updates an existing ICS transfer booking, using the unified `le
 |----------------------|------------|----------|----------------------------------------------------------------|
 | `number`             | `string`   | ✅ Yes   | Booking number. e.g. `"B2024-VN-9988"`. Matches the whole order. |
 | `stopFollowUpButton` | `boolean`  | ✅ Yes   | **Must be `true`**. Confirms the booking is complete            |
-| `customer_email`     | `string`   | ❌ No    | Customer email. Stored on the booking but **not** used to match an existing booking. If sent, must be a valid email address |
+| `customer_email`     | `string`   | ❌ No    | Customer email. Stored on the booking but **not** used to match an existing booking or to cancel. Omit it, or send `null` / `""`, when there is no email. If it has a value, it must be a valid email address (one `@` with text on both sides) — `"N/A"` is rejected with `422` |
 | `customer_given_name`| `string`   | ✅ Yes   | Customer's first name                                            |
 | `customer_surname`   | `string`   | ✅ Yes   | Customer's last name                                             |
 | `customer_phone`     | `string`   | ✅ Yes   | Customer's phone number. Used with `number` and the customer name to match an existing booking — must stay the same across re-sends of a booking |
@@ -229,7 +229,7 @@ Identical to V1 — see the [V1 guide](ICS_TRANSFER_API_GUIDE_For_Testing.md#acc
 |-----------------------------------------|-----------------------------------------------------------------------------|
 | `number`                                | Must not be empty                                                           |
 | `stopFollowUpButton`                    | Must be `true`                                                              |
-| `customer_email`                        | Optional. If provided, must be a valid email address                        |
+| `customer_email`                        | Optional. Omitted, `null`, `""` or spaces are not checked. Any other value must be a valid email address — `"N/A"` is rejected. Error: `"customer_email must be a valid email address"` |
 | `customer_given_name`                   | Must not be empty                                                           |
 | `customer_surname`                      | Must not be empty                                                           |
 | `customer_phone`                        | Must not be empty                                                           |
@@ -869,7 +869,7 @@ Run the scenarios in order — later scenarios depend on the state created by ea
 | 10 | **Cancel by number only (single booking)** | `POST /webhook/cancel` with `number` of scenario 9 only | `200` |
 | 11 | **Missing booking number** | `POST /webhook/cancel` with empty `number` | `422` `"Booking number is required"` |
 | 12 | **Booking number does not exist** | `POST /webhook/cancel` with an unknown `number` | `404` `"Booking '<number>' not found"` |
-| 13 | **customer_email optional — invalid format** | `POST /booking-complete` with `customer_email: "not-an-email"` | `422`, `messages.message.customer_email` = `"customer_email must be a valid email address"`. Booking unchanged |
+| 13 | **customer_email optional — invalid format** | `POST /booking-complete` with `customer_email: "not-an-email"` (13a) and `"N/A"` (13b). Omitted / `null` / `""` is accepted (covered by scenario 5) | `422`, `messages.message.customer_email` = `"customer_email must be a valid email address"`. Booking unchanged |
 | 14 | **Cancel with voucherCode of a cancelled booking** | `POST /webhook/cancel` with `TEST-V21-001` + `TV21AR01` (scenario 1 booking, cancelled in scenario 7) | `404` — while the scenario 5 booking is active, the cancelled booking is not a candidate |
 | 15 | **Cancel an already-cancelled booking again** | `POST /webhook/cancel` with `TEST-V21-002` only (cancelled in scenario 10) | `200`. Leg statuses and `cancelledDate` recalculated |
 | 16 | **Resend a cancelled booking** | Resend the Scenario 2 payload | `200`. Scenario 1 booking back to `"Confirmed"`, both legs `"confirmed"`, vehicles reactivated. Scenario 5 booking untouched |
@@ -1371,9 +1371,19 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 
 ### Scenario 13: customer_email Optional — Invalid Format
 
-`customer_email` is no longer used for matching or cancel, but when it is sent it must still be a valid email address.
+`customer_email` is **optional** in `booking-complete` and is no longer used for matching or cancel. When it is sent with a value, it is still checked:
 
-Copy `scenario1.json` to `scenario13.json` and change only `customer_email` to `"not-an-email"`.
+| `customer_email` sent | Result |
+|-----------------------|--------|
+| Field omitted, `null`, `""` or only spaces | Not checked — accepted |
+| A value with exactly one `@` and text on both sides, e.g. `"john@example.com"` | Accepted. The check is basic: `"a@b"` also passes |
+| Any other value, e.g. `"not-an-email"`, `"N/A"`, `"@example.com"`, `"a@@b.com"` | `422` |
+
+> `"N/A"` is **not** treated as empty for this field (unlike `date`, `time` or `flightNumber`). To send no email, omit the field or send `null` / `""`.
+
+Run both checks below. Both are rejected before the booking is queued, so they do not change any booking.
+
+**13a — `"not-an-email"`:** copy `scenario1.json` to `scenario13.json` and change only `customer_email` to `"not-an-email"`.
 
 **cURL:**
 ```bash
@@ -1397,9 +1407,11 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 }
 ```
 
-**Expected State Change:** None. Validation runs before the booking is queued, so booking `TEST-V21-001` is not touched.
+**13b — `"N/A"`:** resend `scenario13.json` with `customer_email` set to `"N/A"`. Expected: the same `422` response.
 
-> The email is checked only when it has a value: omitting `customer_email`, or sending `""` / `null`, passes validation.
+**Expected State Change:** None for 13a and 13b. Validation runs before the booking is queued, so booking `TEST-V21-001` is not touched.
+
+> Do not send a valid or empty email with `TEST-V21-001` here to check the accepted cases: that request would be processed and would reactivate the booking cancelled in Scenario 7 (see Scenario 16). The omitted-email case is already covered by Scenario 5.
 
 ---
 

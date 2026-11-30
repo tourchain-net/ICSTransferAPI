@@ -154,7 +154,7 @@ Creates a new or updates an existing ICS transfer booking, using the unified `le
 |----------------------|------------|----------|----------------------------------------------------------------|
 | `number`             | `string`   | ✅ Yes   | Booking number. e.g. `"B2024-VN-9988"`. Matches the whole order. |
 | `stopFollowUpButton` | `boolean`  | ✅ Yes   | **Must be `true`**. Confirms the booking is complete            |
-| `customer_email`     | `string`   | ❌ No    | Customer email. Stored on the booking but **not** used to match an existing booking. If sent, must be a valid email address |
+| `customer_email`     | `string`   | ❌ No    | Customer email. Stored on the booking but **not** used to match an existing booking or to cancel. Omit it, or send `null` / `""`, when there is no email. If it has a value, it must be a valid email address (one `@` with text on both sides) — `"N/A"` is rejected with `422` |
 | `customer_given_name`| `string`   | ✅ Yes   | Customer's first name                                            |
 | `customer_surname`   | `string`   | ✅ Yes   | Customer's last name                                             |
 | `customer_phone`     | `string`   | ✅ Yes   | Customer's phone number. Used with `number` and the customer name to match an existing booking — must stay the same across re-sends of a booking |
@@ -229,7 +229,7 @@ Identical to V1 — see the [V1 guide](ICS_TRANSFER_API_GUIDE.md#accommodation_i
 |-----------------------------------------|-----------------------------------------------------------------------------|
 | `number`                                | Must not be empty                                                           |
 | `stopFollowUpButton`                    | Must be `true`                                                              |
-| `customer_email`                        | Optional. If provided, must be a valid email address                        |
+| `customer_email`                        | Optional. Omitted, `null`, `""` or spaces are not checked. Any other value must be a valid email address — `"N/A"` is rejected. Error: `"customer_email must be a valid email address"` |
 | `customer_given_name`                   | Must not be empty                                                           |
 | `customer_surname`                      | Must not be empty                                                           |
 | `customer_phone`                        | Must not be empty                                                           |
@@ -368,9 +368,9 @@ Unlike V1, where the arrival/departure objects were merged field-by-field, V2 tr
 1. **Matched by `id`** — a leg in the payload whose `id` matches a leg already stored on the booking is updated in place. Any downstream service linkage already resolved for that leg (`serviceAdded`, matched supplier service, assigned vehicle) is preserved across the update — you do not need to re-send those derived fields. `pickUpTime` and `isInterHotel` are kept when the field is omitted, and overwritten when it is sent.
 2. **New `id`** — a leg whose `id` was never seen before is treated as a brand-new leg: a new downstream service/vehicle is created for it (if it has a `channelFareType`).
 3. **Missing `id`** — a leg that existed on a previous call but is **not present** in the current call's `legs[]` is automatically cancelled:
-   - Its `status` is set by the **cancel time-limit rule** (default 24 hours, configurable via the admin cancel-policy config — see `ICS_CANCEL_POLICY_CONFIG_FE_GUIDE.md`): if the leg's `date` + `time` (in the booking country's local time, per-country UTC offset from config, default +8) is **more than the limit** away from the current time, the status is `"cancelled"`; if it is **within the limit** (or already in the past), the status is `"cancelled with charge"`. A leg with a missing/unparseable `date` gets `"cancelled"`; a missing `time` is treated as `00:00`.
+   - Its `status` is set by the **cancel time-limit rule** (default 24 hours, configurable via the admin cancel-policy config): if the leg's `date` + `time` (in the booking country's local time, per-country UTC offset from config, default +8) is **more than the limit** away from the current time, the status is `"cancelled"`; if it is **within the limit** (or already in the past), the status is `"cancelled with charge"`. A leg with a missing/unparseable `date` gets `"cancelled"`; a missing `time` is treated as `00:00`.
    - The leg stays in `transferInformation.legs[]` with that status, a `cancelledDate` and a `cancelPolicy` snapshot of the values used for the decision: `{ "cancelLimitHours": 24, "utcOffset": 7, "nation": "Vietnam" }`. Resending the same `id` later reactivates it.
-   - Its downstream service/vehicle records are deactivated (`Deactive` / `DeactiveOPE = true`).
+   - Its downstream service/vehicle records are deactivated.
    - This happens automatically — you do not call a separate "remove leg" endpoint. To cancel a single car/leg, simply resend the booking without that leg's `id`.
 
 **Resending a cancelled booking.** If `booking-complete` is sent for a booking that was cancelled (by the cancel endpoint or by OPE), the booking status goes back to `"Confirmed"`. Legs present in the payload become `"confirmed"` again and their services/vehicles are reactivated; legs absent from the payload stay cancelled. Only resend a cancelled booking when it has really been rebooked.
@@ -824,7 +824,7 @@ curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/w
 - Booking matching uses `number` + customer name + `customer_phone`. `customer_email` is optional and never used for matching (see [Booking matching](#booking-matching)).
 - Send `legs[].voucherCode` on every leg — it is what the cancel endpoint uses to tell bookings with the same `number` apart.
 - Leg `id` should be **stable and reused** across calls for the same physical leg/car — this is how the system tells "update this leg" apart from "add a new leg" and "cancel a leg by omission".
-- For backward compatibility with older dashboard views and downstream sync (search, task lists, realtime zone updates), the system internally derives a legacy-shaped `arrival` / `departure` sub-document from the first leg of each direction (marked `derivedFromLegs: true` in storage). This is an internal storage detail — LE does not need to produce or consume it — but note that if a booking has multiple legs in the same direction, older dashboard views built for V1 will only display the first leg of that direction.
+- For backward compatibility with older dashboard views and downstream sync, the system internally derives a legacy-shaped `arrival` / `departure` sub-document from the first leg of each direction. This is an internal storage detail — LE does not need to produce or consume it — but note that if a booking has multiple legs in the same direction, older dashboard views built for V1 will only display the first leg of that direction.
 - V1 (`/api/IcsTransfer`) and V2 (`/api/v2/IcsTransfer`) are independent endpoints with independent processing pipelines. Choose one version per booking `number` and do not send the same booking through both.
 
 ### Vehicle Data Saved from ICS Transfer V2
@@ -840,11 +840,740 @@ When a booking is processed, the following fields from the request are persisted
 | `legs[].adults`                        | `adultsCount`          | Leg document                     |
 | `legs[].children`                      | `childrenCount`        | Leg document                     |
 | `legs[].voucherCode`                   | `legVoucherCode`       | Leg document (per-leg voucher; root `number` still maps to `voucherCode`) |
-| (resolved from leg services)           | `packageName`          | `ResolveVehiclePackageContext`   |
-| (resolved from leg services)           | `packageInternalName`  | `ResolveVehiclePackageContext`   |
+| (resolved from leg services)           | `packageName`          | Resolved from leg services       |
+| (resolved from leg services)           | `packageInternalName`  | Resolved from leg services       |
 | `legs[].pickUpTime` (fallback `legs[].time`) | `pickupTime`     | Leg document — same rule for arrival and departure |
 | `legs[].time`                          | `pickupTimeFlight`     | Leg document (flight time)       |
 | (resolved from leg)                    | `flightInfo`           | Built from flight number + time  |
 | (resolved from transfer)               | `hotelName`            | Resolved from accommodation items|
 | `legs[].pickUpDescription` / `dropOffDescription` | `pickupPoint` / `dropOffPoint` | Per-leg route when present; otherwise the top-level `pickUpDescription`/`dropOffDescription` (swapped for departure legs) |
 | `legs[].notes`                          | `note`                  | Leg document                     |
+
+---
+
+## 10. Recommended Test Scenarios
+
+Run the scenarios in order — later scenarios depend on the state created by earlier ones. Scenarios 1–8, 13–14 and 16–18 use booking `TEST-V21-001`; scenarios 9–10 and 15 use `TEST-V21-002`; scenario 19 uses `TEST-V21-003`.
+
+| # | Scenario | How to Test | Expected Result |
+|---|----------|-------------|-----------------|
+| 1 | **Create new booking** | `POST /booking-complete` with a new `number`, 1 arrival + 1 departure leg, each with a `voucherCode` | `200`. Both legs stored with `status: "confirmed"` |
+| 2 | **Update a single leg** | Resend with the same `number`, name and phone, same leg `id`s; change the arrival `flightNumber` | `200`. Same booking updated, no new booking created |
+| 3 | **Cancel a leg by omission** | Resend without the departure leg | `200`. Departure leg stays in `legs[]` with `"cancelled"` / `"cancelled with charge"` |
+| 4 | **Reactivate a leg** | Resend both legs again (same `id`s as scenario 1) | `200`. Departure leg back to `"confirmed"` |
+| 5 | **Same number, different phone** | Same `number` and name, different `customer_phone`, new leg `id`s and voucher codes | `200`. A **second** booking is created with this `number` |
+| 6 | **Cancel by number only (shared number)** | `POST /webhook/cancel` with `number` only | `409` — the number now matches 2 bookings |
+| 7 | **Cancel by number + voucherCode** | `POST /webhook/cancel` with `number` + a voucher code from scenario 1 | `200`. Only the scenario 1 booking is cancelled; the scenario 5 booking is untouched |
+| 8 | **Cancel with wrong voucherCode** | `POST /webhook/cancel` with `number` + a code that is on no leg | `404` |
+| 9 | **Inter-hotel legs** | `POST /booking-complete` with a new `number`, legs with `isInterHotel: true`, `flightNumber: "N/A"`, `pickupTime` | `200`. `isInterHotel` and `pickUpTime` stored on each leg |
+| 10 | **Cancel by number only (single booking)** | `POST /webhook/cancel` with `number` of scenario 9 only | `200` |
+| 11 | **Missing booking number** | `POST /webhook/cancel` with empty `number` | `422` `"Booking number is required"` |
+| 12 | **Booking number does not exist** | `POST /webhook/cancel` with an unknown `number` | `404` `"Booking '<number>' not found"` |
+| 13 | **customer_email optional — invalid format** | `POST /booking-complete` with `customer_email: "not-an-email"` (13a) and `"N/A"` (13b). Omitted / `null` / `""` is accepted (covered by scenario 5) | `422`, `messages.message.customer_email` = `"customer_email must be a valid email address"`. Booking unchanged |
+| 14 | **Cancel with voucherCode of a cancelled booking** | `POST /webhook/cancel` with `TEST-V21-001` + `TV21AR01` (scenario 1 booking, cancelled in scenario 7) | `404` — while the scenario 5 booking is active, the cancelled booking is not a candidate |
+| 15 | **Cancel an already-cancelled booking again** | `POST /webhook/cancel` with `TEST-V21-002` only (cancelled in scenario 10) | `200`. Leg statuses and `cancelledDate` recalculated |
+| 16 | **Resend a cancelled booking** | Resend the Scenario 2 payload | `200`. Scenario 1 booking back to `"Confirmed"`, both legs `"confirmed"`, vehicles reactivated. Scenario 5 booking untouched |
+| 17 | **Omit pickUpTime keeps the stored value** | Resend the Scenario 2 payload without `pickUpTime` on the departure leg | `200`. Departure vehicle pick-up time stays `08:00` |
+| 18 | **Empty pickUpTime clears it** | Resend the Scenario 2 payload with `"pickUpTime": ""` on the departure leg | `200`. Departure vehicle pick-up time becomes `11:00` (flight time) |
+| 19 | **Same customer, new number** | New `number` `TEST-V21-003`, same name and `customer_phone` as scenario 1, `checkInDate` 3 days later | `200`. Added to the scenario 1 customer as an additional booking — no new customer |
+| 20 | **`MANUAL-` number rejected** | Scenario 1 payload with `number: "MANUAL-TEST-V21"` | `422` `"Manual bookings are not accepted via ICS webhook. Use SaveLeads endpoint instead."` |
+
+---
+
+## 10.1 Test Payloads and cURL Examples
+
+### Scenario 1: Create New Booking
+
+**Payload:**
+```json
+{
+  "number": "TEST-V21-001",
+  "stopFollowUpButton": true,
+  "customer_email": "john.smith@example.com",
+  "customer_given_name": "John",
+  "customer_surname": "Smith",
+  "customer_phone": "+61412345678",
+  "transfer_information": {
+    "checkInDate": "2026-12-15",
+    "checkOutDate": "2026-12-20",
+    "fullname": "John Smith",
+    "countryCodePhone": "+61",
+    "phone": "412345678",
+    "luggage": 2,
+    "oversizeLuggage": 0,
+    "babyCarSeat": 0,
+    "boosterSeat": 0,
+    "legs": [
+      {
+        "id": "test-v21-001-arr-1",
+        "type": "arrival",
+        "date": "2026-12-15",
+        "time": "14:30",
+        "pickUpTime": "15:00",
+        "isInterHotel": false,
+        "flightNumber": "QF43",
+        "channelFareType": "DPS-AR-Z1SED",
+        "adults": 2,
+        "children": 0,
+        "voucherCode": "TV21AR01",
+        "pickUpDescription": "Bali Denpasar Airport (DPS)",
+        "dropOffDescription": "Nusa Dua Hotel",
+        "notes": ""
+      },
+      {
+        "id": "test-v21-001-dep-1",
+        "type": "departure",
+        "date": "2026-12-20",
+        "time": "11:00",
+        "isInterHotel": false,
+        "pickUpTime": "08:00",
+        "isInterHotel": false,
+        "flightNumber": "QF44",
+        "channelFareType": "DPS-DE-Z1SED",
+        "adults": 2,
+        "children": 0,
+        "voucherCode": "TV21DE01",
+        "pickUpDescription": "Nusa Dua Hotel",
+        "dropOffDescription": "Bali Denpasar Airport (DPS)",
+        "notes": ""
+      }
+    ]
+  },
+  "accommodation_items": [
+    {
+      "id": "test-v21-acc-1",
+      "reservation": {
+        "check_in": "2026-12-15",
+        "check_out": "2026-12-20",
+        "hotel_info": {
+          "id": "HTL-TEST-001",
+          "name": "Nusa Dua Hotel",
+          "geo_data": {
+            "country": "Indonesia",
+            "administrative_area_level_1": "Bali",
+            "place_id": "ChIJexample001"
+          }
+        }
+      }
+    }
+  ]
+}
+```
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/booking-complete \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d @scenario1.json
+```
+
+> Save the payload above as `scenario1.json`. Scenarios 2–5, 9, 13 and 16–20 use the same approach with their own payload file.
+
+**Expected Response:**
+```json
+{
+  "status": 200,
+  "message": "Booking accepted for processing"
+}
+```
+
+**Expected State Change:** One booking `TEST-V21-001` with 2 legs, both `"confirmed"`. Vehicle pick-up times come from `pickUpTime`: arrival `15:00` (flight `14:30`), departure `08:00` (flight `11:00`). Both legs have `isInterHotel: false`.
+
+---
+
+### Scenario 2: Update a Single Leg
+
+Resend the full Scenario 1 payload with **one change**: the arrival leg's `flightNumber` becomes `"QF45"`, `time` becomes `"16:00"` and `pickUpTime` becomes `"16:30"`. Keep `number`, `customer_given_name`, `customer_surname`, `customer_phone` and both leg `id`s unchanged.
+
+```json
+"legs": [
+  {
+    "id": "test-v21-001-arr-1",
+    "type": "arrival",
+    "date": "2026-12-15",
+    "time": "16:00",
+    "pickUpTime": "16:30",
+    "isInterHotel": false,
+    "flightNumber": "QF45",
+    "channelFareType": "DPS-AR-Z1SED",
+    "adults": 2,
+    "children": 0,
+    "voucherCode": "TV21AR01",
+    "pickUpDescription": "Bali Denpasar Airport (DPS)",
+    "dropOffDescription": "Nusa Dua Hotel",
+    "notes": ""
+  },
+  {
+    "id": "test-v21-001-dep-1",
+    "type": "departure",
+    "date": "2026-12-20",
+    "time": "11:00",
+    "isInterHotel": false,
+    "pickUpTime": "08:00",
+    "isInterHotel": false,
+    "flightNumber": "QF44",
+    "channelFareType": "DPS-DE-Z1SED",
+    "adults": 2,
+    "children": 0,
+    "voucherCode": "TV21DE01",
+    "pickUpDescription": "Nusa Dua Hotel",
+    "dropOffDescription": "Bali Denpasar Airport (DPS)",
+    "notes": ""
+  }
+]
+```
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** The same booking is updated (matched by `number` + name + phone). Arrival leg now shows `QF45` at `16:00`, vehicle pick-up `16:30`. No second booking is created.
+
+---
+
+### Scenario 3: Cancel a Leg by Omission
+
+Resend the Scenario 2 payload with **only the arrival leg** in `legs[]`:
+
+```json
+"legs": [
+  {
+    "id": "test-v21-001-arr-1",
+    "type": "arrival",
+    "date": "2026-12-15",
+    "time": "16:00",
+    "pickUpTime": "16:30",
+    "isInterHotel": false,
+    "flightNumber": "QF45",
+    "channelFareType": "DPS-AR-Z1SED",
+    "adults": 2,
+    "children": 0,
+    "voucherCode": "TV21AR01",
+    "pickUpDescription": "Bali Denpasar Airport (DPS)",
+    "dropOffDescription": "Nusa Dua Hotel",
+    "notes": ""
+  }
+]
+```
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** Leg `test-v21-001-dep-1` **stays in `legs[]`** with `status: "cancelled"` (more than 24h before the flight) or `"cancelled with charge"` (within 24h), plus `cancelledDate` and a `cancelPolicy` snapshot. Its vehicle is deactivated. The arrival leg is unchanged.
+
+---
+
+### Scenario 4: Reactivate a Leg
+
+Resend the full Scenario 2 payload (both legs, same `id`s).
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** Leg `test-v21-001-dep-1` returns to `status: "confirmed"`.
+
+---
+
+### Scenario 5: Same Number, Same Name, Different Phone
+
+Send `TEST-V21-001` again with the same customer name but a **different `customer_phone`**, new leg `id`s and new leg voucher codes:
+
+```json
+{
+  "number": "TEST-V21-001",
+  "stopFollowUpButton": true,
+  "customer_given_name": "John",
+  "customer_surname": "Smith",
+  "customer_phone": "+61498765432",
+  "transfer_information": {
+    "checkInDate": "2026-12-15",
+    "checkOutDate": "2026-12-20",
+    "fullname": "John Smith",
+    "countryCodePhone": "+61",
+    "phone": "498765432",
+    "luggage": 1,
+    "oversizeLuggage": 0,
+    "babyCarSeat": 0,
+    "boosterSeat": 0,
+    "legs": [
+      {
+        "id": "test-v21-001b-arr-1",
+        "type": "arrival",
+        "date": "2026-12-15",
+        "time": "18:00",
+        "pickUpTime": "18:30",
+        "isInterHotel": false,
+        "flightNumber": "JQ35",
+        "channelFareType": "DPS-AR-Z1SED",
+        "adults": 1,
+        "children": 0,
+        "voucherCode": "TV21AR02",
+        "pickUpDescription": "Bali Denpasar Airport (DPS)",
+        "dropOffDescription": "Nusa Dua Hotel"
+      },
+      {
+        "id": "test-v21-001b-dep-1",
+        "type": "departure",
+        "date": "2026-12-20",
+        "time": "13:00",
+        "pickUpTime": "10:00",
+        "isInterHotel": false,
+        "flightNumber": "JQ36",
+        "channelFareType": "DPS-DE-Z1SED",
+        "adults": 1,
+        "children": 0,
+        "voucherCode": "TV21DE02",
+        "pickUpDescription": "Nusa Dua Hotel",
+        "dropOffDescription": "Bali Denpasar Airport (DPS)"
+      }
+    ]
+  },
+  "accommodation_items": [
+    {
+      "id": "test-v21-acc-2",
+      "reservation": {
+        "check_in": "2026-12-15",
+        "check_out": "2026-12-20",
+        "hotel_info": {
+          "id": "HTL-TEST-001",
+          "name": "Nusa Dua Hotel"
+        }
+      }
+    }
+  ]
+}
+```
+
+> `customer_email` is omitted on purpose — it is optional in rev. 2.1.
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** A **second** booking is created with `number` `TEST-V21-001`. The Scenario 1 booking is untouched. `TEST-V21-001` now matches 2 bookings.
+
+---
+
+### Scenario 6: Cancel by Number Only — Shared Number
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-001" }'
+```
+
+**Expected Response (409):**
+```json
+{
+  "status": 409,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": "Booking 'TEST-V21-001' matches 2 bookings. Provide voucherCode to identify which one to cancel."
+  }
+}
+```
+
+**Expected State Change:** None. Both bookings stay active.
+
+---
+
+### Scenario 7: Cancel by Number + voucherCode
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-001", "voucherCode": "TV21AR01, TV21DE01" }'
+```
+
+**Expected Response:**
+```json
+{
+  "status": 200,
+  "message": "Booking cancelled successfully"
+}
+```
+
+**Expected State Change:** Only the Scenario 1 booking is cancelled. Each of its legs gets `"cancelled"` or `"cancelled with charge"` from the cancel time-limit rule, with `cancelledDate` and `cancelPolicy`. The Scenario 5 booking (voucher codes `TV21AR02`, `TV21DE02`) stays active.
+
+---
+
+### Scenario 8: Cancel with Wrong voucherCode
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-001", "voucherCode": "WRONGCODE" }'
+```
+
+**Expected Response (404):**
+```json
+{
+  "status": 404,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": "No leg of booking 'TEST-V21-001' matches voucherCode 'WRONGCODE'"
+  }
+}
+```
+
+**Expected State Change:** None.
+
+---
+
+### Scenario 9: Inter-hotel Legs
+
+**Payload:**
+```json
+{
+  "number": "TEST-V21-002",
+  "stopFollowUpButton": true,
+  "customer_email": "jane.doe@example.com",
+  "customer_given_name": "Jane",
+  "customer_surname": "Doe",
+  "customer_phone": "+61400111222",
+  "transfer_information": {
+    "checkInDate": "2026-12-18",
+    "checkOutDate": "2026-12-22",
+    "fullname": "Jane Doe",
+    "countryCodePhone": "+61",
+    "phone": "400111222",
+    "luggage": 2,
+    "oversizeLuggage": 0,
+    "babyCarSeat": 0,
+    "boosterSeat": 0,
+    "legs": [
+      {
+        "id": "test-v21-002-arr-1",
+        "type": "arrival",
+        "isInterHotel": true,
+        "date": "2026-12-18",
+        "time": "14:00",
+        "flightNumber": "N/A",
+        "pickupTime": "14:00",
+        "channelFareType": "DPS-AR-Z1SED",
+        "adults": 2,
+        "children": 0,
+        "voucherCode": "TV21IH01",
+        "pickUpDescription": "Seminyak Resort",
+        "dropOffDescription": "Nusa Dua Hotel",
+        "notes": ""
+      },
+      {
+        "id": "test-v21-002-dep-1",
+        "type": "departure",
+        "isInterHotel": true,
+        "date": "2026-12-22",
+        "time": "09:00",
+        "flightNumber": "N/A",
+        "pickupTime": "09:00",
+        "channelFareType": "DPS-DE-Z1SED",
+        "adults": 2,
+        "children": 0,
+        "voucherCode": "TV21IH02",
+        "pickUpDescription": "Nusa Dua Hotel",
+        "dropOffDescription": "Seminyak Resort",
+        "notes": ""
+      }
+    ]
+  },
+  "accommodation_items": [
+    {
+      "id": "test-v21-acc-3",
+      "reservation": {
+        "check_in": "2026-12-18",
+        "check_out": "2026-12-22",
+        "hotel_info": {
+          "id": "HTL-TEST-001",
+          "name": "Nusa Dua Hotel"
+        }
+      }
+    }
+  ]
+}
+```
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** Booking `TEST-V21-002` with 2 legs, `isInterHotel: true` and pick-up times `14:00` / `09:00` stored on each leg. Each vehicle's pick-up point / drop-off point comes from the leg's `pickUpDescription` / `dropOffDescription`.
+
+---
+
+### Scenario 10: Cancel by Number Only — Single Booking
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-002" }'
+```
+
+**Expected Response:**
+```json
+{
+  "status": 200,
+  "message": "Booking cancelled successfully"
+}
+```
+
+---
+
+### Scenario 11: Missing Booking Number
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "" }'
+```
+
+**Expected Response (422):**
+```json
+{
+  "status": 422,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": "Booking number is required"
+  }
+}
+```
+
+---
+
+### Scenario 12: Booking Number Does Not Exist
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "NONEXISTENT" }'
+```
+
+**Expected Response (404):**
+```json
+{
+  "status": 404,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": "Booking 'NONEXISTENT' not found"
+  }
+}
+```
+
+---
+
+### Scenario 13: customer_email Optional — Invalid Format
+
+`customer_email` is **optional** in `booking-complete` and is no longer used for matching or cancel. When it is sent with a value, it is still checked:
+
+| `customer_email` sent | Result |
+|-----------------------|--------|
+| Field omitted, `null`, `""` or only spaces | Not checked — accepted |
+| A value with exactly one `@` and text on both sides, e.g. `"john@example.com"` | Accepted. The check is basic: `"a@b"` also passes |
+| Any other value, e.g. `"not-an-email"`, `"N/A"`, `"@example.com"`, `"a@@b.com"` | `422` |
+
+> `"N/A"` is **not** treated as empty for this field (unlike `date`, `time` or `flightNumber`). To send no email, omit the field or send `null` / `""`.
+
+Run both checks below. Both are rejected before the booking is queued, so they do not change any booking.
+
+**13a — `"not-an-email"`:** copy `scenario1.json` to `scenario13.json` and change only `customer_email` to `"not-an-email"`.
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/booking-complete \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d @scenario13.json
+```
+
+**Expected Response (422):**
+```json
+{
+  "status": 422,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": {
+      "customer_email": "customer_email must be a valid email address"
+    }
+  }
+}
+```
+
+**13b — `"N/A"`:** resend `scenario13.json` with `customer_email` set to `"N/A"`. Expected: the same `422` response.
+
+**Expected State Change:** None for 13a and 13b. Validation runs before the booking is queued, so booking `TEST-V21-001` is not touched.
+
+> Do not send a valid or empty email with `TEST-V21-001` here to check the accepted cases: that request would be processed and would reactivate the booking cancelled in Scenario 7 (see Scenario 16). The omitted-email case is already covered by Scenario 5.
+
+---
+
+### Scenario 14: Cancel with voucherCode of a Cancelled Booking
+
+`TV21AR01` belongs to the Scenario 1 booking, which Scenario 7 cancelled. The Scenario 5 booking with the same `number` is still active, so only it is a candidate.
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-001", "voucherCode": "TV21AR01" }'
+```
+
+**Expected Response (404):**
+```json
+{
+  "status": 404,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": "No leg of booking 'TEST-V21-001' matches voucherCode 'TV21AR01'"
+  }
+}
+```
+
+**Expected State Change:** None.
+
+---
+
+### Scenario 15: Cancel an Already-Cancelled Booking Again
+
+`TEST-V21-002` was cancelled in Scenario 10 and is the only booking with this `number`.
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-002" }'
+```
+
+**Expected Response:**
+```json
+{
+  "status": 200,
+  "message": "Booking cancelled successfully"
+}
+```
+
+**Expected State Change:** The booking stays cancelled. Each leg's status is recalculated from the cancel time-limit rule at this moment and `cancelledDate` is updated.
+
+---
+
+### Scenario 16: Resend a Cancelled Booking
+
+Resend the full Scenario 2 payload (`TEST-V21-001`, phone `+61412345678`, both legs). The Scenario 1 booking was cancelled in Scenario 7.
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** The Scenario 1 booking status goes back to `"Confirmed"`. Both legs are `"confirmed"` and their vehicles are reactivated. The Scenario 5 booking is untouched.
+
+---
+
+### Scenario 17: Omit pickUpTime — Stored Value Kept
+
+Resend the Scenario 2 payload with the `pickUpTime` key **removed** from the departure leg `test-v21-001-dep-1`.
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** The departure vehicle pick-up time stays `08:00`; its flight time stays `11:00`.
+
+---
+
+### Scenario 18: Empty pickUpTime — Stored Value Cleared
+
+Resend the Scenario 2 payload with `"pickUpTime": ""` on the departure leg `test-v21-001-dep-1`.
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** The stored pick-up time is cleared, so the departure vehicle pick-up time falls back to the flight time `11:00`.
+
+---
+
+### Scenario 19: Same Customer, New Number
+
+Same customer as Scenario 1 (same name and exactly the same `customer_phone` string), new `number`, `checkInDate` within 30 days after the Scenario 1 `checkInDate`:
+
+```json
+{
+  "number": "TEST-V21-003",
+  "stopFollowUpButton": true,
+  "customer_given_name": "John",
+  "customer_surname": "Smith",
+  "customer_phone": "+61412345678",
+  "transfer_information": {
+    "checkInDate": "2026-12-18",
+    "checkOutDate": "2026-12-20",
+    "fullname": "John Smith",
+    "countryCodePhone": "+61",
+    "phone": "412345678",
+    "luggage": 1,
+    "oversizeLuggage": 0,
+    "babyCarSeat": 0,
+    "boosterSeat": 0,
+    "legs": [
+      {
+        "id": "test-v21-003-arr-1",
+        "type": "arrival",
+        "date": "2026-12-18",
+        "time": "09:00",
+        "pickUpTime": "09:30",
+        "isInterHotel": false,
+        "flightNumber": "QF47",
+        "channelFareType": "DPS-AR-Z1SED",
+        "adults": 1,
+        "children": 0,
+        "voucherCode": "TV21AR03",
+        "pickUpDescription": "Bali Denpasar Airport (DPS)",
+        "dropOffDescription": "Nusa Dua Hotel"
+      }
+    ]
+  },
+  "accommodation_items": [
+    {
+      "id": "test-v21-acc-3",
+      "reservation": {
+        "check_in": "2026-12-18",
+        "check_out": "2026-12-20",
+        "hotel_info": {
+          "id": "HTL-TEST-001",
+          "name": "Nusa Dua Hotel"
+        }
+      }
+    }
+  ]
+}
+```
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** `TEST-V21-003` is added as an additional booking to the Scenario 1 customer, which now holds `TEST-V21-001` and `TEST-V21-003`. No new customer is created. The Scenario 5 customer (different phone) is not used.
+
+> Sending `"customer_phone": "61412345678"` (no `+`) here creates a new customer instead: this step compares the phone string as sent.
+
+---
+
+### Scenario 20: `MANUAL-` Number Rejected
+
+Send the Scenario 1 payload with `"number": "MANUAL-TEST-V21"`.
+
+**Expected Response (422):**
+```json
+{
+  "status": 422,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": "Manual bookings are not accepted via ICS webhook. Use SaveLeads endpoint instead."
+  }
+}
+```
+
+**Expected State Change:** None.
