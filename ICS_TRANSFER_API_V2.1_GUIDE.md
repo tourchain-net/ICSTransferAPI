@@ -11,7 +11,7 @@
 | `legs[].pickUpTime` | Used as pick-up time for departure legs only | Used for arrival and departure legs; `time` stays the flight time |
 | `legs[].isInterHotel` | — | New optional flag for hotel-to-hotel legs ([7.1](#71-inter-hotel-legs)) |
 | Leg absent from `legs[]` | Moved to `transferInformation.cancelledLegs[]` | Stays in `legs[]` with a cancelled status; resending the `id` reactivates it |
-| Cancel endpoint | `number` + `customer_email` | `number`, plus `voucherCode` (leg voucher codes) when the number is shared by 2+ bookings; new `409` response |
+| Cancel endpoint | `number` + `customer_email` | `number`, plus `voucherCode` (leg voucher codes) when the number is shared by 2+ bookings; new `409` response. The old `number` + `customer_email` payload is still accepted — `customer_email` is deprecated ([4.1](#41-request-body-json)) |
 | Authentication (doc correction) | Described as a login JWT (HS256, claims, expiry) | Fixed ICS API token: no claims, no expiry, `Bearer ` prefix optional ([1](#1-authentication)) |
 
 > **Base URL:** `https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer`
@@ -154,7 +154,7 @@ Creates a new or updates an existing ICS transfer booking, using the unified `le
 |----------------------|------------|----------|----------------------------------------------------------------|
 | `number`             | `string`   | ✅ Yes   | Booking number. e.g. `"B2024-VN-9988"`. Matches the whole order. |
 | `stopFollowUpButton` | `boolean`  | ✅ Yes   | **Must be `true`**. Confirms the booking is complete            |
-| `customer_email`     | `string`   | ❌ No    | Customer email. Stored on the booking but **not** used to match an existing booking or to cancel. Omit it, or send `null` / `""`, when there is no email. If it has a value, it must be a valid email address (one `@` with text on both sides) — `"N/A"` is rejected with `422` |
+| `customer_email`     | `string`   | ❌ No    | Customer email. Stored on the booking but **not** used to match an existing booking (the cancel endpoint only uses it as a deprecated fallback, see [4.1](#41-request-body-json)). Omit it, or send `null` / `""`, when there is no email. If it has a value, it must be a valid email address (one `@` with text on both sides) — `"N/A"` is rejected with `422` |
 | `customer_given_name`| `string`   | ✅ Yes   | Customer's first name                                            |
 | `customer_surname`   | `string`   | ✅ Yes   | Customer's last name                                             |
 | `customer_phone`     | `string`   | ✅ Yes   | Customer's phone number. Used with `number` and the customer name to match an existing booking — must stay the same across re-sends of a booking |
@@ -385,7 +385,9 @@ Unlike V1, where the arrival/departure objects were merged field-by-field, V2 tr
 
 Cancels an entire ICS transfer order by booking `number`. To cancel a single leg/car, resend `booking-complete` without that leg instead (see Update Semantics above).
 
-`voucherCode` carries one or more of the leg voucher codes you sent in `legs[].voucherCode` (each leg has one code). It is needed when the same `number` exists on more than one booking (different customers), and when it is sent it is always checked: at least one code must belong to a leg of the booking, even if `number` matches a single booking. This protects against cancelling the wrong booking when a wrong `number` is sent. `customer_email` is no longer used and is ignored if sent.
+`voucherCode` carries one or more of the leg voucher codes you sent in `legs[].voucherCode` (each leg has one code). It is needed when the same `number` exists on more than one booking (different customers), and when it is sent it is always checked: at least one code must belong to a leg of the booking, even if `number` matches a single booking. This protects against cancelling the wrong booking when a wrong `number` is sent.
+
+> **Old payload still accepted.** Clients that still send `{ "number", "customer_email" }` keep working: a `number` that belongs to one booking is cancelled as before. `customer_email` is now **deprecated** and only used as a fallback when `voucherCode` is not sent and `number` matches 2+ bookings — the booking whose customer email matches is cancelled if exactly one matches, otherwise `409`. Please move to `voucherCode`.
 
 ### 4.1 Request Body (JSON)
 
@@ -400,6 +402,7 @@ Cancels an entire ICS transfer order by booking `number`. To cancel a single leg
 |---------------|----------|----------|-------------|
 | `number`      | `string` | ✅ Yes   | LE booking code, same value as `number` in `booking-complete`. e.g. `"TC-DPS-000011"` |
 | `voucherCode` | `string` | Only if `number` matches 2+ bookings (recommended always) | One or more leg voucher codes from `legs[].voucherCode`, separated by commas (spaces allowed), e.g. `"7SNWFY9S, CFQSAPP3"`. One matching code is enough. Case-insensitive. If sent, it must match a leg of the booking even when `number` matches a single booking |
+| `customer_email` | `string` | ❌ No — **deprecated** | Kept for the old `number + customer_email` payload. Used only when `voucherCode` is not sent and `number` matches 2+ bookings: cancels the one booking whose customer email matches (case-insensitive); none or several match → `409`. Not validated, and ignored when `voucherCode` is sent or `number` matches a single booking |
 
 ### 4.2 Processing Flow
 
@@ -408,7 +411,9 @@ number
  ├─ not found ──────────────────────► 404
  ├─ no voucherCode
  │    ├─ 1 booking ─────────────────► cancel ✅
- │    └─ 2+ bookings ───────────────► 409
+ │    └─ 2+ bookings
+ │         ├─ customer_email matches exactly 1 ► cancel ✅  (deprecated fallback)
+ │         └─ otherwise ────────────► 409
  └─ voucherCode sent (1 or 2+ bookings)
       └─ match voucherCode with legs
            ├─ 0 booking ────────────► 404
@@ -445,7 +450,7 @@ When one booking is identified:
 |--------|------|
 | `401`  | Token invalid or missing |
 | `404`  | No booking with this `number`, or `voucherCode` was sent and no leg matches it |
-| `409`  | Cannot identify one booking — send `voucherCode`, or a more specific one |
+| `409`  | Cannot identify one booking — send `voucherCode`, or a more specific one (the deprecated `customer_email` did not match exactly one booking) |
 | `422`  | `number` missing |
 
 **`422 Unprocessable Entity`** — `number` missing:
@@ -536,7 +541,7 @@ curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/w
 | `400`       | Body is not valid JSON, or a field has the wrong type  |
 | `401`       | ICS API token missing or invalid                       |
 | `404`       | Booking not found (cancel: `number` doesn't exist, or no leg matches `voucherCode`) |
-| `409`       | Cancel: `number` matches 2+ bookings and `voucherCode` is missing or does not identify one booking |
+| `409`       | Cancel: `number` matches 2+ bookings and neither `voucherCode` nor the deprecated `customer_email` identifies one booking |
 | `422`       | Input validation failed (missing number, invalid email format, etc.), or booking-complete `number` starts with `MANUAL-` |
 | `500`       | booking-complete: the booking could not be saved — resend it |
 
@@ -794,6 +799,15 @@ curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/w
   -d '{ "number": "B2024-VN-9988" }'
 ```
 
+Old payload (deprecated, still accepted) — `customer_email` only helps when the number is shared by several bookings:
+
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "B2024-VN-9988", "customer_email": "nguyen.van.a@gmail.com" }'
+```
+
 Cancel when the number is shared by several bookings — add a leg voucher code:
 
 ```bash
@@ -853,7 +867,7 @@ When a booking is processed, the following fields from the request are persisted
 
 ## 10. Recommended Test Scenarios
 
-Run the scenarios in order — later scenarios depend on the state created by earlier ones. Scenarios 1–8, 13–14 and 16–18 use booking `TEST-V21-001`; scenarios 9–10 and 15 use `TEST-V21-002`; scenario 19 uses `TEST-V21-003`.
+Run the scenarios in order — later scenarios depend on the state created by earlier ones. Scenarios 1–8, 13–14, 16–18 and 21–22 use booking `TEST-V21-001`; scenarios 9–10 and 15 use `TEST-V21-002`; scenario 19 uses `TEST-V21-003`.
 
 | # | Scenario | How to Test | Expected Result |
 |---|----------|-------------|-----------------|
@@ -877,6 +891,8 @@ Run the scenarios in order — later scenarios depend on the state created by ea
 | 18 | **Empty pickUpTime clears it** | Resend the Scenario 2 payload with `"pickUpTime": ""` on the departure leg | `200`. Departure vehicle pick-up time becomes `11:00` (flight time) |
 | 19 | **Same customer, new number** | New `number` `TEST-V21-003`, same name and `customer_phone` as scenario 1, `checkInDate` 3 days later | `200`. Added to the scenario 1 customer as an additional booking — no new customer |
 | 20 | **`MANUAL-` number rejected** | Scenario 1 payload with `number: "MANUAL-TEST-V21"` | `422` `"Manual bookings are not accepted via ICS webhook. Use SaveLeads endpoint instead."` |
+| 21 | **Old payload, email matches no booking (shared number)** | `POST /webhook/cancel` with `TEST-V21-001` + `customer_email: "nobody@example.com"`, no `voucherCode` | `409` — both bookings stay active |
+| 22 | **Old payload, email picks one booking (shared number)** | `POST /webhook/cancel` with `TEST-V21-001` + `customer_email: "john.smith@example.com"` (scenario 1), no `voucherCode` | `200`. Only the scenario 1 booking is cancelled; the scenario 5 booking (no email) is untouched |
 
 ---
 
@@ -1371,7 +1387,7 @@ curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/w
 
 ### Scenario 13: customer_email Optional — Invalid Format
 
-`customer_email` is **optional** in `booking-complete` and is no longer used for matching or cancel. When it is sent with a value, it is still checked:
+`customer_email` is **optional** in `booking-complete` and is no longer used for matching (cancel only uses it as a deprecated fallback — scenarios 21–22). When it is sent with a value, it is still checked:
 
 | `customer_email` sent | Result |
 |-----------------------|--------|
@@ -1577,3 +1593,53 @@ Send the Scenario 1 payload with `"number": "MANUAL-TEST-V21"`.
 ```
 
 **Expected State Change:** None.
+
+---
+
+### Scenario 21: Old Payload — Email Matches No Booking
+
+Old `number + customer_email` payload (deprecated). Both `TEST-V21-001` bookings are active (scenario 1 booking reactivated in scenario 16).
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-001", "customer_email": "nobody@example.com" }'
+```
+
+**Expected Response (409):**
+```json
+{
+  "status": 409,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": "Booking 'TEST-V21-001' matches 2 bookings. Provide voucherCode to identify which one to cancel."
+  }
+}
+```
+
+**Expected State Change:** None. Both bookings stay active.
+
+---
+
+### Scenario 22: Old Payload — Email Picks One Booking
+
+**cURL:**
+```bash
+curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-001", "customer_email": "john.smith@example.com" }'
+```
+
+**Expected Response:**
+```json
+{
+  "status": 200,
+  "message": "Booking cancelled successfully"
+}
+```
+
+**Expected State Change:** Only the Scenario 1 booking (customer email `john.smith@example.com`) is cancelled, same leg statuses as Scenario 7. The Scenario 5 booking was sent without `customer_email`, so it does not match and stays active.
