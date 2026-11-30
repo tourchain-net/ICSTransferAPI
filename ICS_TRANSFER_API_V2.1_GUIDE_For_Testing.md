@@ -107,6 +107,8 @@ Creates a new or updates an existing ICS transfer booking, using the unified `le
         "adults": 2,
         "children": 1,
         "voucherCode": "7SNWFY9S",
+        "pickUpTime": "10:30",
+        "isInterHotel": false,
         "pickUpDescription": "Danang International Airport (DAD)",
         "dropOffDescription": "InterContinental Danang Sun Peninsula",
         "notes": "Guest has an 18-month-old baby"
@@ -121,6 +123,8 @@ Creates a new or updates an existing ICS transfer booking, using the unified `le
         "adults": 2,
         "children": 1,
         "voucherCode": "CFQSAPP3",
+        "pickUpTime": "05:30",
+        "isInterHotel": false,
         "pickUpDescription": "InterContinental Danang Sun Peninsula",
         "dropOffDescription": "Danang International Airport (DAD)",
         "notes": ""
@@ -330,7 +334,9 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
           "channelFareType": "DAD-AR-Z1SED",
           "adults": 2,
           "children": 0,
-          "voucherCode": "7SNWFY9S"
+          "voucherCode": "7SNWFY9S",
+          "pickUpTime": "10:30",
+          "isInterHotel": false
         }
       ]
     },
@@ -562,6 +568,8 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
           "adults": 2,
           "children": 1,
           "voucherCode": "7SNWFY9S",
+          "pickUpTime": "10:30",
+          "isInterHotel": false,
           "notes": "Guest has an 18-month-old baby"
         },
         {
@@ -574,6 +582,8 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
           "adults": 2,
           "children": 1,
           "voucherCode": "CFQSAPP3",
+          "pickUpTime": "05:30",
+          "isInterHotel": false,
           "notes": ""
         }
       ]
@@ -841,7 +851,7 @@ Run the scenarios in order — later scenarios depend on the state created by ea
 | 10 | **Cancel by number only (single booking)** | `POST /webhook/cancel` with `number` of scenario 9 only | `200` |
 | 11 | **Missing booking number** | `POST /webhook/cancel` with empty `number` | `422` `"Booking number is required"` |
 | 12 | **Booking number does not exist** | `POST /webhook/cancel` with an unknown `number` | `404` `"Booking '<number>' not found"` |
-| 13 | **Invalid customer_email** | `POST /booking-complete` with `customer_email: "not-an-email"` | `422` with a `customer_email` entry in `messages.message` |
+| 13 | **Invalid customer_email** | `POST /booking-complete` with `customer_email: "not-an-email"` | `422`, `messages.message.customer_email` = `"customer_email must be a valid email address"`. Booking unchanged |
 
 ---
 
@@ -929,7 +939,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
   -d @scenario1.json
 ```
 
-> Save the payload above as `scenario1.json`. Scenarios 2–5 and 9 use the same approach with their own payload file.
+> Save the payload above as `scenario1.json`. Scenarios 2–5, 9 and 13 use the same approach with their own payload file.
 
 **Expected Response:**
 ```json
@@ -1322,6 +1332,30 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 
 ### Scenario 13: Invalid customer_email
 
-Send the Scenario 1 payload with `"customer_email": "not-an-email"`.
+Copy `scenario1.json` to `scenario13.json` and change only `customer_email` to `"not-an-email"`.
 
-**Expected Response:** `422`, with a `customer_email` key in `messages.message` (see [2.5](#25-error-response-validation---422) for the response shape). Omitting `customer_email` entirely is valid.
+**cURL:**
+```bash
+curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/booking-complete \
+  -H "Authorization: Bearer <jwt_token>" \
+  -H "Content-Type: application/json" \
+  -d @scenario13.json
+```
+
+**Expected Response (422):**
+```json
+{
+  "status": 422,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": {
+      "customer_email": "customer_email must be a valid email address"
+    }
+  }
+}
+```
+
+**Expected State Change:** None. Validation runs before the booking is queued, so booking `TEST-V21-001` is not touched.
+
+> The email is checked only when it has a value: omitting `customer_email`, or sending `""` / `null`, passes validation.

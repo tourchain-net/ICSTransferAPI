@@ -95,6 +95,8 @@ Creates a new or updates an existing ICS transfer booking, using the unified `le
         "adults": 2,
         "children": 1,
         "voucherCode": "7SNWFY9S",
+        "pickUpTime": "10:30",
+        "isInterHotel": false,
         "pickUpDescription": "Danang International Airport (DAD)",
         "dropOffDescription": "InterContinental Danang Sun Peninsula",
         "notes": "Guest has an 18-month-old baby"
@@ -109,6 +111,8 @@ Creates a new or updates an existing ICS transfer booking, using the unified `le
         "adults": 2,
         "children": 1,
         "voucherCode": "CFQSAPP3",
+        "pickUpTime": "05:30",
+        "isInterHotel": false,
         "pickUpDescription": "InterContinental Danang Sun Peninsula",
         "dropOffDescription": "Danang International Airport (DAD)",
         "notes": ""
@@ -318,7 +322,9 @@ curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/w
           "channelFareType": "DAD-AR-Z1SED",
           "adults": 2,
           "children": 0,
-          "voucherCode": "7SNWFY9S"
+          "voucherCode": "7SNWFY9S",
+          "pickUpTime": "10:30",
+          "isInterHotel": false
         }
       ]
     },
@@ -550,6 +556,8 @@ curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/w
           "adults": 2,
           "children": 1,
           "voucherCode": "7SNWFY9S",
+          "pickUpTime": "10:30",
+          "isInterHotel": false,
           "notes": "Guest has an 18-month-old baby"
         },
         {
@@ -562,6 +570,8 @@ curl -X POST https://tourchain.icstravelgroup.com/tourchain/api/v2/IcsTransfer/w
           "adults": 2,
           "children": 1,
           "voucherCode": "CFQSAPP3",
+          "pickUpTime": "05:30",
+          "isInterHotel": false,
           "notes": ""
         }
       ]
