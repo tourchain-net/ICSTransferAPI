@@ -12,49 +12,41 @@
 | `legs[].isInterHotel` | — | New optional flag for hotel-to-hotel legs ([7.1](#71-inter-hotel-legs)) |
 | Leg absent from `legs[]` | Moved to `transferInformation.cancelledLegs[]` | Stays in `legs[]` with a cancelled status; resending the `id` reactivates it |
 | Cancel endpoint | `number` + `customer_email` | `number`, plus `voucherCode` (leg voucher codes) when the number is shared by 2+ bookings; new `409` response |
+| Authentication (doc correction) | Described as a login JWT (HS256, claims, expiry) | Fixed ICS API token: no claims, no expiry, `Bearer ` prefix optional ([1](#1-authentication)) |
 
 > **Base URL:** `https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer`
 > **Content-Type:** `application/json`
-> **Authentication:** Bearer JWT Token (required for all endpoints)
+> **Authentication:** Bearer ICS API token (required for all endpoints)
 > **Relationship to V1:** V2 is a completely independent endpoint from `api/IcsTransfer` (see [ICS_TRANSFER_API_GUIDE_For_Testing.md](ICS_TRANSFER_API_GUIDE_For_Testing.md)). It replaces the separate `arrival` / `departure` objects with a single unified `legs[]` array. A booking should be integrated through **one** version only — do not mix V1 and V2 calls for the same booking `number`.
 
 ---
 
 ## 1. Authentication
 
-Identical to V1 — all endpoints require a **Bearer JWT Token** in the request header.
+All endpoints require the **ICS API token** in the `Authorization` header. It is a fixed token issued by TourChain for the ICS/LE integration, not a login JWT: it carries no claims and does not expire. Contact TourChain if the token needs to be rotated.
 
 ### Required Headers
 
 | Header          | Value                            | Description                  |
 |-----------------|----------------------------------|------------------------------|
-| `Authorization` | `Bearer <jwt_token>`             | A valid JWT token            |
+| `Authorization` | `Bearer <ics_api_token>`         | The ICS API token. The `Bearer ` prefix is recommended; the raw token without it is also accepted |
 | `Content-Type`  | `application/json`               | Request content type         |
 
 ### Example Header
 
 ```http
-Authorization: Bearer <jwt_token>
+Authorization: Bearer <ics_api_token>
 Content-Type: application/json
 ```
 
 ### Authentication Errors
 
-| HTTP Status | Description                                      |
-|-------------|--------------------------------------------------|
-| `401`       | Token is invalid, expired, or missing            |
+Authentication errors use a short body, not the `status` / `error` / `messages` shape used by other errors:
 
-### JWT Token Structure
-
-The JWT token is signed with `HS256` using the `JwtSecret` configured on the server. The token contains the following claims:
-
-| Claim | Type | Description |
-| --- | --- | --- |
-| `Id` | `string` | User ID |
-| `Client` | `string` | `"true"` if the user is a client login |
-| `IsGuest` | `string` | `"True"` if the user is a guest manager |
-| `Username` | `string` | Login username |
-| `Password` | `string` | Authentication code (used for guest logins only) |
+| HTTP Status | When                              | Body                                           |
+|-------------|-----------------------------------|------------------------------------------------|
+| `401`       | `Authorization` header missing    | `{ "error": "Missing Authorization header" }`  |
+| `401`       | Token does not match              | `{ "error": "Invalid ICS API token" }`         |
 
 ---
 
@@ -207,8 +199,8 @@ Creates a new or updates an existing ICS transfer booking, using the unified `le
 | `voucherCode`  | `string`  | ❌ No                   | LE voucher code for **this specific leg** (distinct from the root `number`). Reference only — not the matching key. Persisted as `legVoucherCode` on the downstream vehicle |
 | `pickUpDescription` | `string` | ❌ No                | Pick-up point for this leg. Falls back to the top-level `transfer_information.pickUpDescription` if omitted |
 | `dropOffDescription` | `string` | ❌ No               | Drop-off point for this leg. Falls back to the top-level `transfer_information.dropOffDescription` if omitted |
-| `pickUpTime`   | `string`  | ❌ No                   | Pick-up time for this leg, `"HH:mm"`. Applies to **both** arrival and departure legs: when present it is the vehicle pick-up time, otherwise `time` is used. `time` always remains the flight time. Omit the field to keep a pick-up time already entered by OPE. Also accepted as `pickupTime` (field names are case-insensitive) |
-| `isInterHotel` | `boolean` | ❌ No                   | `true` for a hotel-to-hotel transfer (no flight). Stored on the leg for reference; it does not change pricing or service mapping. Omit the field to keep the value already stored |
+| `pickUpTime`   | `string`  | ❌ No                   | Pick-up time for this leg, `"HH:mm"`. Applies to **both** arrival and departure legs: when present it is the vehicle pick-up time, otherwise `time` is used. `time` always remains the flight time. Omit the field (or send `null`) to keep a pick-up time already stored, e.g. one entered by OPE. Send `""` or `"N/A"` to clear it — the vehicle then uses `time`. The value is not format-checked, so always send `HH:mm`. Also accepted as `pickupTime` (field names are case-insensitive) |
+| `isInterHotel` | `boolean` | ❌ No                   | `true` for a hotel-to-hotel transfer (no flight). Stored on the leg for reference; it does not change pricing or service mapping. Omit the field (or send `null`) to keep the value already stored |
 | `notes`        | `string`  | ❌ No                   | Per-leg special requests. Replaces the old top-level `transfer_information.notes` |
 
 ---
@@ -218,7 +210,7 @@ Creates a new or updates an existing ICS transfer booking, using the unified `le
 An incoming `booking-complete` is matched to an existing booking as follows. `customer_email` is **not** part of the match:
 
 1. A booking already stored with the same `number`, the same customer name (`customer_given_name` + `customer_surname`) **and** the same phone is updated. The phone matches when `customer_phone` (or `transfer_information.countryCodePhone` + `phone`) equals the phone stored for that customer or the phone previously sent for this booking. Only digits are compared, so `"+62 812-3456"` equals `"628123456"`.
-2. Otherwise, a booking for the same customer name **and** the same `customer_phone`, whose stay covers `checkInDate`, receives this `number` as an additional booking.
+2. Otherwise, if the same customer — same name **and** exactly the same `customer_phone` string (compared as sent, not digits only) — already has a booking whose `checkInDate` is on or before this `checkInDate` and at most 30 days earlier, this `number` is added to that customer as an additional booking.
 3. Otherwise a new booking is created.
 
 The same `number` sent with a different customer name, or with the same name but a different phone, is treated as a different customer's booking. Keep the customer's phone unchanged across re-sends of the same booking — a changed phone creates a second booking.
@@ -275,6 +267,9 @@ Identical to V1 — see the [V1 guide](ICS_TRANSFER_API_GUIDE_For_Testing.md#acc
 
 The booking is validated synchronously and then queued for background processing (same asynchronous processing model as V1) — a `200` means the payload was accepted, not that every downstream service/vehicle sync has completed yet.
 
+- **`202 Accepted`** with the same body is returned when the processing queue is momentarily full. The booking is saved and is processed automatically within about a minute — do not resend it.
+- Sending the **exact same payload** again while the first one is still queued or processing returns `200` and is ignored, so it is not processed twice. Once processing has finished, a resend is processed again as a normal update.
+
 ---
 
 ### 2.5 Error Response (Validation - 422)
@@ -303,13 +298,21 @@ The booking is validated synchronously and then queued for background processing
 | `messages.type`      | `string`         | Error type, always `"error"`                                         |
 | `messages.message`   | `string\|object` | A plain error string, or an object with field names as keys           |
 
+Other errors returned by `booking-complete`:
+
+| Status | When | `messages.message` |
+|--------|------|--------------------|
+| `422`  | `number` starts with `MANUAL-` (reserved for bookings created inside TourChain) | `"Manual bookings are not accepted via ICS webhook. Use SaveLeads endpoint instead."` |
+| `400`  | The body is not valid JSON, or a field has the wrong type (e.g. `"adults": "two"`, `"isInterHotel": "yes"`) | Standard ASP.NET Core validation body — not the shape above |
+| `500`  | The booking could not be saved | `"Failed to save booking."` — the booking was not stored; resend it |
+
 ---
 
 ### 2.6 cURL Example
 
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/booking-complete \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{
     "number": "B2024-VN-9988",
@@ -370,6 +373,8 @@ Unlike V1, where the arrival/departure objects were merged field-by-field, V2 tr
    - Its downstream service/vehicle records are deactivated.
    - This happens automatically — you do not call a separate "remove leg" endpoint. To cancel a single car/leg, simply resend the booking without that leg's `id`.
 
+**Resending a cancelled booking.** If `booking-complete` is sent for a booking that was cancelled (by the cancel endpoint or by OPE), the booking status goes back to `"Confirmed"`. Legs present in the payload become `"confirmed"` again and their services/vehicles are reactivated; legs absent from the payload stay cancelled. Only resend a cancelled booking when it has really been rebooked.
+
 **Leg count is not fixed.** A booking may have 1 leg, a matched arrival/departure pair, or multiple legs per direction (e.g. two arrival cars and one departure car, or vice versa). Do not assume any pairing between arrival and departure legs.
 
 ---
@@ -413,6 +418,8 @@ number
 
 - Bookings that are already cancelled are not counted while another booking with the same `number` is still active. A cancelled duplicate therefore never forces a `409`.
 - Each code in `voucherCode` is compared with the `voucherCode` of every leg of each candidate booking, including legs that were already cancelled.
+- While another booking with the same `number` is still active, a `voucherCode` that belongs only to an already-cancelled booking returns `404` — cancelled bookings are not candidates in that case.
+- Cancelling a booking that is already cancelled (and is the only booking with this `number`) returns `200` again. Leg statuses and `cancelledDate` are recalculated at that moment, so a leg can change from `"cancelled"` to `"cancelled with charge"` if it is now within the limit.
 
 When one booking is identified:
 
@@ -510,7 +517,7 @@ When one booking is identified:
 
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{
     "number": "TC-DPS-000011",
@@ -525,10 +532,13 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 | Status Code | Scenario                                             |
 |-------------|--------------------------------------------------------|
 | `200`       | Success                                                |
-| `401`       | Token is invalid, expired, or missing                  |
+| `202`       | booking-complete: accepted, processing delayed because the queue is full — do not resend |
+| `400`       | Body is not valid JSON, or a field has the wrong type  |
+| `401`       | ICS API token missing or invalid                       |
 | `404`       | Booking not found (cancel: `number` doesn't exist, or no leg matches `voucherCode`) |
 | `409`       | Cancel: `number` matches 2+ bookings and `voucherCode` is missing or does not identify one booking |
-| `422`       | Input validation failed (missing number, invalid email format, etc.) |
+| `422`       | Input validation failed (missing number, invalid email format, etc.), or booking-complete `number` starts with `MANUAL-` |
+| `500`       | booking-complete: the booking could not be saved — resend it |
 
 ---
 
@@ -536,7 +546,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/booking-complete \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{
     "number": "B2024-VN-9988",
@@ -650,6 +660,8 @@ Leg count is not fixed and there is no 1:1 pairing requirement — a booking can
         "type": "arrival",
         "date": "2026-09-04T16:20:00",
         "time": "16:20",
+        "pickUpTime": "16:50",
+        "isInterHotel": false,
         "flightNumber": "NZ290",
         "adults": 3,
         "children": 0,
@@ -663,6 +675,8 @@ Leg count is not fixed and there is no 1:1 pairing requirement — a booking can
         "type": "arrival",
         "date": "2026-09-04T16:20:00",
         "time": "16:20",
+        "pickUpTime": "16:50",
+        "isInterHotel": false,
         "flightNumber": "NZ290",
         "adults": 3,
         "children": 0,
@@ -676,6 +690,8 @@ Leg count is not fixed and there is no 1:1 pairing requirement — a booking can
         "type": "departure",
         "date": "2026-09-10T11:00:00",
         "time": "11:00",
+        "pickUpTime": "08:00",
+        "isInterHotel": false,
         "flightNumber": "NZ291",
         "adults": 3,
         "children": 0,
@@ -689,6 +705,8 @@ Leg count is not fixed and there is no 1:1 pairing requirement — a booking can
         "type": "departure",
         "date": "2026-09-10T11:00:00",
         "time": "11:00",
+        "pickUpTime": "08:00",
+        "isInterHotel": false,
         "flightNumber": "NZ291",
         "adults": 3,
         "children": 0,
@@ -771,7 +789,7 @@ Cancel by `number` only (works when the number belongs to one booking):
 
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{ "number": "B2024-VN-9988" }'
 ```
@@ -780,7 +798,7 @@ Cancel when the number is shared by several bookings — add a leg voucher code:
 
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{ "number": "B2024-VN-9988", "voucherCode": "7SNWFY9S" }'
 ```
@@ -801,7 +819,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 - **`stopFollowUpButton` must always be `true`** — the server will reject the request if the value is `false`.
 - There is no `transfer_information.type` field in V2. Every leg present in `legs[]` is validated and processed independently; the booking's overall direction mix is simply whatever `type` values appear across the legs.
 - **`oversizeLuggage` and `babyCarSeat`** only accept integer values `0` or `1` (not boolean `true`/`false`). `boosterSeat` accepts any non-negative integer. Same as V1.
-- **JWT Token** must be sent in the correct format: `Bearer <token>` (with a space between `Bearer` and the token).
+- Send the ICS API token as `Authorization: Bearer <ics_api_token>` (see [1](#1-authentication)).
 - **Every `booking-complete` call must resend the full, current set of legs.** Do not send only the legs that changed — any leg id omitted from the payload is treated as cancelled.
 - Booking matching uses `number` + customer name + `customer_phone`. `customer_email` is optional and never used for matching (see [Booking matching](#booking-matching)).
 - Send `legs[].voucherCode` on every leg — it is what the cancel endpoint uses to tell bookings with the same `number` apart.
@@ -835,7 +853,7 @@ When a booking is processed, the following fields from the request are persisted
 
 ## 10. Recommended Test Scenarios
 
-Run the scenarios in order — later scenarios depend on the state created by earlier ones. Scenarios 1–8 use booking `TEST-V21-001`; scenarios 9–10 use `TEST-V21-002`.
+Run the scenarios in order — later scenarios depend on the state created by earlier ones. Scenarios 1–8, 13–14 and 16–18 use booking `TEST-V21-001`; scenarios 9–10 and 15 use `TEST-V21-002`; scenario 19 uses `TEST-V21-003`.
 
 | # | Scenario | How to Test | Expected Result |
 |---|----------|-------------|-----------------|
@@ -851,7 +869,14 @@ Run the scenarios in order — later scenarios depend on the state created by ea
 | 10 | **Cancel by number only (single booking)** | `POST /webhook/cancel` with `number` of scenario 9 only | `200` |
 | 11 | **Missing booking number** | `POST /webhook/cancel` with empty `number` | `422` `"Booking number is required"` |
 | 12 | **Booking number does not exist** | `POST /webhook/cancel` with an unknown `number` | `404` `"Booking '<number>' not found"` |
-| 13 | **Invalid customer_email** | `POST /booking-complete` with `customer_email: "not-an-email"` | `422`, `messages.message.customer_email` = `"customer_email must be a valid email address"`. Booking unchanged |
+| 13 | **customer_email optional — invalid format** | `POST /booking-complete` with `customer_email: "not-an-email"` | `422`, `messages.message.customer_email` = `"customer_email must be a valid email address"`. Booking unchanged |
+| 14 | **Cancel with voucherCode of a cancelled booking** | `POST /webhook/cancel` with `TEST-V21-001` + `TV21AR01` (scenario 1 booking, cancelled in scenario 7) | `404` — while the scenario 5 booking is active, the cancelled booking is not a candidate |
+| 15 | **Cancel an already-cancelled booking again** | `POST /webhook/cancel` with `TEST-V21-002` only (cancelled in scenario 10) | `200`. Leg statuses and `cancelledDate` recalculated |
+| 16 | **Resend a cancelled booking** | Resend the Scenario 2 payload | `200`. Scenario 1 booking back to `"Confirmed"`, both legs `"confirmed"`, vehicles reactivated. Scenario 5 booking untouched |
+| 17 | **Omit pickUpTime keeps the stored value** | Resend the Scenario 2 payload without `pickUpTime` on the departure leg | `200`. Departure vehicle pick-up time stays `08:00` |
+| 18 | **Empty pickUpTime clears it** | Resend the Scenario 2 payload with `"pickUpTime": ""` on the departure leg | `200`. Departure vehicle pick-up time becomes `11:00` (flight time) |
+| 19 | **Same customer, new number** | New `number` `TEST-V21-003`, same name and `customer_phone` as scenario 1, `checkInDate` 3 days later | `200`. Added to the scenario 1 customer as an additional booking — no new customer |
+| 20 | **`MANUAL-` number rejected** | Scenario 1 payload with `number: "MANUAL-TEST-V21"` | `422` `"Manual bookings are not accepted via ICS webhook. Use SaveLeads endpoint instead."` |
 
 ---
 
@@ -884,6 +909,8 @@ Run the scenarios in order — later scenarios depend on the state created by ea
         "type": "arrival",
         "date": "2026-12-15",
         "time": "14:30",
+        "pickUpTime": "15:00",
+        "isInterHotel": false,
         "flightNumber": "QF43",
         "channelFareType": "DPS-AR-Z1SED",
         "adults": 2,
@@ -898,7 +925,9 @@ Run the scenarios in order — later scenarios depend on the state created by ea
         "type": "departure",
         "date": "2026-12-20",
         "time": "11:00",
+        "isInterHotel": false,
         "pickUpTime": "08:00",
+        "isInterHotel": false,
         "flightNumber": "QF44",
         "channelFareType": "DPS-DE-Z1SED",
         "adults": 2,
@@ -934,12 +963,12 @@ Run the scenarios in order — later scenarios depend on the state created by ea
 **cURL:**
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/booking-complete \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d @scenario1.json
 ```
 
-> Save the payload above as `scenario1.json`. Scenarios 2–5, 9 and 13 use the same approach with their own payload file.
+> Save the payload above as `scenario1.json`. Scenarios 2–5, 9, 13 and 16–20 use the same approach with their own payload file.
 
 **Expected Response:**
 ```json
@@ -949,13 +978,13 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 }
 ```
 
-**Expected State Change:** One booking `TEST-V21-001` with 2 legs, both `"confirmed"`. The departure vehicle pick-up time is `08:00` (from `pickUpTime`); its flight time is `11:00`.
+**Expected State Change:** One booking `TEST-V21-001` with 2 legs, both `"confirmed"`. Vehicle pick-up times come from `pickUpTime`: arrival `15:00` (flight `14:30`), departure `08:00` (flight `11:00`). Both legs have `isInterHotel: false`.
 
 ---
 
 ### Scenario 2: Update a Single Leg
 
-Resend the full Scenario 1 payload with **one change**: the arrival leg's `flightNumber` becomes `"QF45"` and `time` becomes `"16:00"`. Keep `number`, `customer_given_name`, `customer_surname`, `customer_phone` and both leg `id`s unchanged.
+Resend the full Scenario 1 payload with **one change**: the arrival leg's `flightNumber` becomes `"QF45"`, `time` becomes `"16:00"` and `pickUpTime` becomes `"16:30"`. Keep `number`, `customer_given_name`, `customer_surname`, `customer_phone` and both leg `id`s unchanged.
 
 ```json
 "legs": [
@@ -964,6 +993,8 @@ Resend the full Scenario 1 payload with **one change**: the arrival leg's `fligh
     "type": "arrival",
     "date": "2026-12-15",
     "time": "16:00",
+    "pickUpTime": "16:30",
+    "isInterHotel": false,
     "flightNumber": "QF45",
     "channelFareType": "DPS-AR-Z1SED",
     "adults": 2,
@@ -978,7 +1009,9 @@ Resend the full Scenario 1 payload with **one change**: the arrival leg's `fligh
     "type": "departure",
     "date": "2026-12-20",
     "time": "11:00",
+    "isInterHotel": false,
     "pickUpTime": "08:00",
+    "isInterHotel": false,
     "flightNumber": "QF44",
     "channelFareType": "DPS-DE-Z1SED",
     "adults": 2,
@@ -993,7 +1026,7 @@ Resend the full Scenario 1 payload with **one change**: the arrival leg's `fligh
 
 **Expected Response:** `200` `"Booking accepted for processing"`
 
-**Expected State Change:** The same booking is updated (matched by `number` + name + phone). Arrival leg now shows `QF45` at `16:00`. No second booking is created.
+**Expected State Change:** The same booking is updated (matched by `number` + name + phone). Arrival leg now shows `QF45` at `16:00`, vehicle pick-up `16:30`. No second booking is created.
 
 ---
 
@@ -1008,6 +1041,8 @@ Resend the Scenario 2 payload with **only the arrival leg** in `legs[]`:
     "type": "arrival",
     "date": "2026-12-15",
     "time": "16:00",
+    "pickUpTime": "16:30",
+    "isInterHotel": false,
     "flightNumber": "QF45",
     "channelFareType": "DPS-AR-Z1SED",
     "adults": 2,
@@ -1063,6 +1098,8 @@ Send `TEST-V21-001` again with the same customer name but a **different `custome
         "type": "arrival",
         "date": "2026-12-15",
         "time": "18:00",
+        "pickUpTime": "18:30",
+        "isInterHotel": false,
         "flightNumber": "JQ35",
         "channelFareType": "DPS-AR-Z1SED",
         "adults": 1,
@@ -1076,6 +1113,8 @@ Send `TEST-V21-001` again with the same customer name but a **different `custome
         "type": "departure",
         "date": "2026-12-20",
         "time": "13:00",
+        "pickUpTime": "10:00",
+        "isInterHotel": false,
         "flightNumber": "JQ36",
         "channelFareType": "DPS-DE-Z1SED",
         "adults": 1,
@@ -1115,7 +1154,7 @@ Send `TEST-V21-001` again with the same customer name but a **different `custome
 **cURL:**
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{ "number": "TEST-V21-001" }'
 ```
@@ -1141,7 +1180,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 **cURL:**
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{ "number": "TEST-V21-001", "voucherCode": "TV21AR01, TV21DE01" }'
 ```
@@ -1163,7 +1202,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 **cURL:**
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{ "number": "TEST-V21-001", "voucherCode": "WRONGCODE" }'
 ```
@@ -1267,7 +1306,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 **cURL:**
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{ "number": "TEST-V21-002" }'
 ```
@@ -1287,7 +1326,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 **cURL:**
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{ "number": "" }'
 ```
@@ -1311,7 +1350,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 **cURL:**
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d '{ "number": "NONEXISTENT" }'
 ```
@@ -1330,14 +1369,16 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 
 ---
 
-### Scenario 13: Invalid customer_email
+### Scenario 13: customer_email Optional — Invalid Format
+
+`customer_email` is no longer used for matching or cancel, but when it is sent it must still be a valid email address.
 
 Copy `scenario1.json` to `scenario13.json` and change only `customer_email` to `"not-an-email"`.
 
 **cURL:**
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/booking-complete \
-  -H "Authorization: Bearer <jwt_token>" \
+  -H "Authorization: Bearer <ics_api_token>" \
   -H "Content-Type: application/json" \
   -d @scenario13.json
 ```
@@ -1359,3 +1400,168 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
 **Expected State Change:** None. Validation runs before the booking is queued, so booking `TEST-V21-001` is not touched.
 
 > The email is checked only when it has a value: omitting `customer_email`, or sending `""` / `null`, passes validation.
+
+---
+
+### Scenario 14: Cancel with voucherCode of a Cancelled Booking
+
+`TV21AR01` belongs to the Scenario 1 booking, which Scenario 7 cancelled. The Scenario 5 booking with the same `number` is still active, so only it is a candidate.
+
+**cURL:**
+```bash
+curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-001", "voucherCode": "TV21AR01" }'
+```
+
+**Expected Response (404):**
+```json
+{
+  "status": 404,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": "No leg of booking 'TEST-V21-001' matches voucherCode 'TV21AR01'"
+  }
+}
+```
+
+**Expected State Change:** None.
+
+---
+
+### Scenario 15: Cancel an Already-Cancelled Booking Again
+
+`TEST-V21-002` was cancelled in Scenario 10 and is the only booking with this `number`.
+
+**cURL:**
+```bash
+curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "number": "TEST-V21-002" }'
+```
+
+**Expected Response:**
+```json
+{
+  "status": 200,
+  "message": "Booking cancelled successfully"
+}
+```
+
+**Expected State Change:** The booking stays cancelled. Each leg's status is recalculated from the cancel time-limit rule at this moment and `cancelledDate` is updated.
+
+---
+
+### Scenario 16: Resend a Cancelled Booking
+
+Resend the full Scenario 2 payload (`TEST-V21-001`, phone `+61412345678`, both legs). The Scenario 1 booking was cancelled in Scenario 7.
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** The Scenario 1 booking status goes back to `"Confirmed"`. Both legs are `"confirmed"` and their vehicles are reactivated. The Scenario 5 booking is untouched.
+
+---
+
+### Scenario 17: Omit pickUpTime — Stored Value Kept
+
+Resend the Scenario 2 payload with the `pickUpTime` key **removed** from the departure leg `test-v21-001-dep-1`.
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** The departure vehicle pick-up time stays `08:00`; its flight time stays `11:00`.
+
+---
+
+### Scenario 18: Empty pickUpTime — Stored Value Cleared
+
+Resend the Scenario 2 payload with `"pickUpTime": ""` on the departure leg `test-v21-001-dep-1`.
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** The stored pick-up time is cleared, so the departure vehicle pick-up time falls back to the flight time `11:00`.
+
+---
+
+### Scenario 19: Same Customer, New Number
+
+Same customer as Scenario 1 (same name and exactly the same `customer_phone` string), new `number`, `checkInDate` within 30 days after the Scenario 1 `checkInDate`:
+
+```json
+{
+  "number": "TEST-V21-003",
+  "stopFollowUpButton": true,
+  "customer_given_name": "John",
+  "customer_surname": "Smith",
+  "customer_phone": "+61412345678",
+  "transfer_information": {
+    "checkInDate": "2026-12-18",
+    "checkOutDate": "2026-12-20",
+    "fullname": "John Smith",
+    "countryCodePhone": "+61",
+    "phone": "412345678",
+    "luggage": 1,
+    "oversizeLuggage": 0,
+    "babyCarSeat": 0,
+    "boosterSeat": 0,
+    "legs": [
+      {
+        "id": "test-v21-003-arr-1",
+        "type": "arrival",
+        "date": "2026-12-18",
+        "time": "09:00",
+        "pickUpTime": "09:30",
+        "isInterHotel": false,
+        "flightNumber": "QF47",
+        "channelFareType": "DPS-AR-Z1SED",
+        "adults": 1,
+        "children": 0,
+        "voucherCode": "TV21AR03",
+        "pickUpDescription": "Bali Denpasar Airport (DPS)",
+        "dropOffDescription": "Nusa Dua Hotel"
+      }
+    ]
+  },
+  "accommodation_items": [
+    {
+      "id": "test-v21-acc-3",
+      "reservation": {
+        "check_in": "2026-12-18",
+        "check_out": "2026-12-20",
+        "hotel_info": {
+          "id": "HTL-TEST-001",
+          "name": "Nusa Dua Hotel"
+        }
+      }
+    }
+  ]
+}
+```
+
+**Expected Response:** `200` `"Booking accepted for processing"`
+
+**Expected State Change:** `TEST-V21-003` is added as an additional booking to the Scenario 1 customer, which now holds `TEST-V21-001` and `TEST-V21-003`. No new customer is created. The Scenario 5 customer (different phone) is not used.
+
+> Sending `"customer_phone": "61412345678"` (no `+`) here creates a new customer instead: this step compares the phone string as sent.
+
+---
+
+### Scenario 20: `MANUAL-` Number Rejected
+
+Send the Scenario 1 payload with `"number": "MANUAL-TEST-V21"`.
+
+**Expected Response (422):**
+```json
+{
+  "status": 422,
+  "error": 1,
+  "messages": {
+    "type": "error",
+    "message": "Manual bookings are not accepted via ICS webhook. Use SaveLeads endpoint instead."
+  }
+}
+```
+
+**Expected State Change:** None.
