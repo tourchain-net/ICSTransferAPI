@@ -1,8 +1,8 @@
 # Tourchain → Luxury Escapes App: Push Data API
 
-> **Date:** 2026-11-05 · **Updated:** 2026-12-01 (booking identified by `number` + `voucherCode`, leg by `legs[].voucherCode`; `customer_email` is no longer sent; LE webhook rules of 2026-11-27 applied)
+> **Date:** 2026-11-05 · **Updated:** 2026-12-01 (rev. 2.2: booking identified by `orderId` when Tourchain has it, otherwise by `number` + `voucherCode`; leg by `legs[].voucherCode`; `customer_email` is no longer sent; LE webhook rules of 2026-11-27 applied)
 > **Content-Type:** `application/json`
-> **Relationship to inbound V2.1:** every payload is a subset of the V2.1 `booking-complete` request, and the booking key is the same `number` + `voucherCode` pair as the V2.1 `webhook/cancel` endpoint (see [ICS_TRANSFER_API_V2.1_GUIDE.md](ICS_TRANSFER_API_V2.1_GUIDE.md)).
+> **Relationship to inbound V2.2:** every payload is a subset of the V2.2 `booking-complete` request, and the booking key is the same as the V2.2 `webhook/cancel` endpoint: `orderId`, or `number` + `voucherCode` for bookings that have no `orderId` (see [ICS_TRANSFER_API_V2.2_GUIDE.md](ICS_TRANSFER_API_V2.2_GUIDE.md)).
 > **Q&A on LE's integration guide:** see [LE_WEBHOOK_QA_RESPONSE.md](LE_WEBHOOK_QA_RESPONSE.md).
 
 ---
@@ -16,11 +16,12 @@ Tourchain will push two kinds of updates back to Luxury Escapes (LE). Each paylo
 | Push 1: booking update | Reservations dashboard (Edit Service), OPE supplier dashboard, and booking confirmation | Booking confirmation status and updated transfer details |
 | Push 2: transfer status | OPE supplier dashboard | Operational transfer status: confirmed (transfer done), cancelled, no-show, go-show |
 
-**Same contract as the inbound API.** Every payload is a subset of the `booking-complete` request LE already sends us through ICS Transfer API V2.1 (`POST /api/v2/IcsTransfer/webhook/booking-complete`). It uses the same structure, key names, casing and value formats, so LE can parse it with the model it already uses to build that request.
+**Same contract as the inbound API.** Every payload is a subset of the `booking-complete` request LE already sends us through ICS Transfer API V2.2 (`POST /api/v2/IcsTransfer/webhook/booking-complete`). It uses the same structure, key names, casing and value formats, so LE can parse it with the model it already uses to build that request.
 
-- Root `voucherCode` is not in the `booking-complete` request, but it is the same key, with the same format, that LE already sends to our `POST /api/v2/IcsTransfer/webhook/cancel` endpoint.
-- The only other keys that are not in the V2.1 requests are `customer_email_update`, `legs[].pickUpTime` and `legs[].transferStatus`.
-- `customer_email` is **not** sent. In V2.1 it is optional and never used to match a booking, so Tourchain may not even have one.
+- Root `orderId` is the same value LE sends as `orderId` in V2.2 `booking-complete` and `webhook/cancel`.
+- Root `voucherCode` is not in the `booking-complete` request, but it is the same key, with the same format, that LE already sends to our `POST /api/v2/IcsTransfer/webhook/cancel` endpoint. It is only sent when the booking has no `orderId`.
+- The only other keys that are not in the V2.2 requests are `customer_email_update`, `legs[].pickUpTime` and `legs[].transferStatus`.
+- `customer_email` is **not** sent. In V2.2 it is optional and never used to match a booking, so Tourchain may not even have one.
 
 Re-assigning a supplier inside ICS does not trigger either push. LE only hears about changes that affect the guest.
 
@@ -43,7 +44,7 @@ Content-Type: application/json
 
 | Environment | Use |
 | --- | --- |
-| Staging | Integration testing against LE test bookings created through V2.1 `booking-complete` |
+| Staging | Integration testing against LE test bookings created through V2.2 `booking-complete` |
 | Production | Live bookings, once the staging checklist passes |
 
 LE shares the hosts and tokens through 1Password only. Tourchain keeps them in its secret configuration and never writes them to logs, tickets or chat. When LE rotates a token, it sends the new one through 1Password first and both sides agree the switch-over time.
@@ -60,26 +61,30 @@ LE shares the hosts and tokens through 1Password only. Tourchain keeps them in i
 
 These keys are in every payload, whether or not they changed. Nothing else is sent unless it changed.
 
-**Why `number` + `voucherCode`.** In V2.1 one LE `number` can belong to more than one booking, and `customer_email` is optional and no longer used for matching. The voucher codes LE gave each leg are always present and unique to a leg, so `number` + `voucherCode` always identifies one booking, and `legs[].voucherCode` identifies the leg inside it. This is the same rule as our V2.1 `webhook/cancel` endpoint.
+**Why `orderId`.** One LE `number` can belong to more than one booking (two customers can share it), and `customer_email` is optional and never used for matching. `orderId` is LE's own id for the order and is unique per booking, so from rev. 2.2 it is the booking key.
 
-#### Booking (root, always sent)
+**Bookings without `orderId`.** Bookings Tourchain received before rev. 2.2, and that LE has not re-sent with an `orderId` since, have no `orderId` on our side. For those, the key is `number` + `voucherCode`: the voucher codes LE gave each leg are unique to a leg, so together with `number` they identify one booking, the same rule as our `webhook/cancel` endpoint. A booking gets its `orderId` as soon as LE sends `booking-complete` with one.
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `number` | `string` | LE booking number. Same value as `number` in the V2.1 request. **Booking key, part 1** |
-| `voucherCode` | `string` | **Booking key, part 2.** Every leg voucher code Tourchain holds for this booking (the codes LE sent in V2.1, plus any code of a leg ICS added by hand), comma-separated, no spaces (e.g. `"5GRRSFAQ,22CAA4FZ"`). Same format as `voucherCode` in V2.1 `webhook/cancel`. One matching code is enough. Always sent, even when no leg is in the payload |
-| `customer_email_update` | `string` | Only when the email changed: the new email. For LE CS only, never a key |
+#### Booking (root)
+
+| Field | Type | When | Description |
+| --- | --- | --- | --- |
+| `orderId` | `string` | The booking has an `orderId` | **Booking key.** Same value as `orderId` in V2.2 `booking-complete`. When present, LE finds the booking by `orderId` only and ignores `number` and `voucherCode` for matching |
+| `number` | `string` | Always | LE booking number, same value as `number` in the V2.2 request. **Booking key, part 1** when there is no `orderId`; informational otherwise |
+| `voucherCode` | `string` | The booking has **no** `orderId` | **Booking key, part 2.** Every leg voucher code Tourchain holds for this booking (the codes LE sent, plus any code of a leg ICS added by hand), comma-separated, no spaces (e.g. `"5GRRSFAQ,22CAA4FZ"`). Same format as `voucherCode` in `webhook/cancel`. One matching code is enough. Sent even when no leg is in the payload |
+| `customer_email_update` | `string` | Email changed | The new email. For LE CS only, never a key |
 
 #### Leg (sent for every leg in `transfer_information.legs[]`)
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `voucherCode` | `string` | The leg voucher code LE sent in V2.1. **The leg key**, always present and never empty. Always one of the codes in root `voucherCode` |
+| `voucherCode` | `string` | The leg voucher code LE sent in V2.2. **The leg key**, always present and never empty. When root `voucherCode` is sent, always one of its codes |
 | `id` | `string` | The leg `id`, for reference and as a fallback. Legs migrated from V1, or added by hand in Tourchain, have a Tourchain-generated `id` that LE does not know |
 
 **What Tourchain never sends:**
 
 - `customer_email`.
+- Root `voucherCode` together with `orderId`: a payload carries one booking key or the other.
 - A booking without `number`, or whose legs have no `voucherCode` at all (this includes bookings ICS created by hand in Tourchain, which LE has no record of).
 - A leg without `voucherCode`.
 - A leg that did not change. Only the changed legs are in `legs[]`.
@@ -89,9 +94,15 @@ These keys are in every payload, whether or not they changed. Nothing else is se
 
 ## How LE should read the data
 
-Apply every payload in this order. Step 1 is the same flow as our V2.1 `webhook/cancel` endpoint.
+Apply every payload in this order. Step 1 is the same flow as our V2.2 `webhook/cancel` endpoint.
 
 ```
+orderId in the payload?
+ ├─ yes
+ │    ├─ no booking with this orderId ──────────────────► 404
+ │    └─ booking found ────────────────────────────────► apply (steps 2–5)
+ └─ no ─► number + voucherCode:
+
 number
  ├─ no booking with this number ────────────────────────► 404
  └─ booking(s) found
@@ -101,8 +112,10 @@ number
            └─ 2+ bookings ───────────────────────────────► 409
 ```
 
-1. **Find the booking** by `number` + `voucherCode`: among the bookings with this `number`, take the one that has at least one leg whose voucher code is in root `voucherCode`.
-    - **Not found: skip it.** Do not create a booking. Reply `404` and log the payload (`number`, `voucherCode`, time received) so CS on both sides can check it.
+1. **Find the booking.**
+    - **`orderId` present:** the booking with this `orderId`. `number` is not used for matching.
+    - **No `orderId`:** by `number` + `voucherCode`: among the bookings with this `number`, take the one that has at least one leg whose voucher code is in root `voucherCode`.
+    - **Not found: skip it.** Do not create a booking. Reply `404` and log the payload (`orderId` or `number` + `voucherCode`, time received) so CS on both sides can check it.
     - **Still 2+ bookings: skip it.** Reply `409` and log it the same way.
 2. **Email change.** If `customer_email_update` is present, alert LE CS (LE keeps its own contact details).
 3. **Find each leg** in `transfer_information.legs[]` by `voucherCode` within that booking. `id` may be used as a fallback.
@@ -113,9 +126,9 @@ number
 
 ## Update semantics and value formats
 
-Payloads are **sparse**: apart from the identification keys, a key that is present has changed and a key that is absent has not. This is the opposite of the V2.1 inbound rule for legs, so please do not reuse the V2.1 update logic as it stands.
+Payloads are **sparse**: apart from the identification keys, a key that is present has changed and a key that is absent has not. This is the opposite of the V2.2 inbound rule for legs, so please do not reuse the V2.2 update logic as it stands.
 
-| Rule | Outbound (this API) | Inbound V2.1 `booking-complete` |
+| Rule | Outbound (this API) | Inbound V2.2 `booking-complete` |
 | --- | --- | --- |
 | Legs in `legs[]` | Only legs with at least one changed field | The complete set of legs |
 | A leg missing from `legs[]` | Unchanged. **Never** a cancellation | Cancelled |
@@ -130,10 +143,10 @@ Fields that always travel together:
 
 Values that fail these formats are not sent (Tourchain logs them for ICS to fix). `date`, `time` and `pickUpTime` are never sent as `""`.
 
-**Value formats follow V2.1:**
+**Value formats follow V2.2:**
 
 - Dates: `"YYYY-MM-DD"`, a real calendar day (`2027-02-30` is never sent)
-- Times: `"HH:mm"`, 24h, `00:00`–`23:59`, local time at the destination, as in V2.1
+- Times: `"HH:mm"`, 24h, `00:00`–`23:59`, local time at the destination, as in V2.2
 - `babyCarSeat`: integer `0` or `1`
 - `boosterSeat`, `children`: integer ≥ 0; `adults`: integer ≥ 1
 - Booking `status`: `"Confirmed"`, `"Cancelled"` or `"Cancelled with charge"`
@@ -147,26 +160,28 @@ Booking-level `pickUpDescription`, `dropOffDescription`, `checkInDate` and `chec
 
 `POST https://<LE API host>/api/experiences/webhook/ics`
 
-This push is sent when someone in the Reservations dashboard or the OPE supplier dashboard saves a change to any field below, or when a booking becomes Confirmed. A save that changes nothing sends nothing. Changes that LE itself sent through V2.1 are not echoed back.
+This push is sent when someone in the Reservations dashboard or the OPE supplier dashboard saves a change to any field below, including when ICS confirms or cancels the booking there. A save that changes nothing sends nothing. Data LE itself sends through the V1/V2 webhooks (`booking-complete`, `cancel`) is never echoed back.
 
 #### Field mapping
 
-| Requested field | Key (V2.1 path) | Notes |
+| Requested field | Key (V2.2 path) | Notes |
 | --- | --- | --- |
 | Booking confirmation | `status` | `"Confirmed"` when ICS confirms the booking. Also sent if the dashboard sets `"Cancelled"` / `"Cancelled with charge"`. LE records it and alerts CS; LE does not cancel or refund automatically |
 | Travel date | `transfer_information.legs[].date` | Always with `pickUpTime` |
-| Pickup location | `transfer_information.legs[].pickUpDescription` | Per leg, as in V2.1 |
-| Drop-off location | `transfer_information.legs[].dropOffDescription` | Per leg, as in V2.1 |
-| Total passengers | `transfer_information.legs[].adults` + `children` | V2.1 has no total field; total = adults + children |
+| Pickup location | `transfer_information.legs[].pickUpDescription` | Per leg, as in V2.2 |
+| Drop-off location | `transfer_information.legs[].dropOffDescription` | Per leg, as in V2.2 |
+| Total passengers | `transfer_information.legs[].adults` + `children` | V2.2 has no total field; total = adults + children |
 | Phone number | `transfer_information.countryCodePhone` + `phone` | Root `customer_phone` when the customer phone changes. LE alerts CS |
-| Child seat | `transfer_information.babyCarSeat`, `boosterSeat` | Integers, as in V2.1 |
-| Pickup time | `transfer_information.legs[].pickUpTime` | **Not in the V2.1 request.** Time the driver will pick the guest up, set by ICS |
+| Child seat | `transfer_information.babyCarSeat`, `boosterSeat` | Integers, as in V2.2 |
+| Pickup time | `transfer_information.legs[].pickUpTime` | **Not in the V2.2 request.** Time the driver will pick the guest up, set by ICS |
 | Flight number | `transfer_information.legs[].flightNumber` | Plus `legs[].time` (flight time, always with `pickUpTime`) when it changes |
 | Email address | `customer_email_update` | New email. LE alerts CS |
-| Guest name | `transfer_information.fullname` | As in V2.1. LE alerts CS |
-| Notes | `transfer_information.legs[].notes` | Per leg, as in V2.1 |
+| Guest name | `transfer_information.fullname` | As in V2.2. LE alerts CS |
+| Notes | `transfer_information.legs[].notes` | Per leg, as in V2.2 |
 
 #### Request body
+
+Booking without `orderId` (identified by `number` + `voucherCode`):
 
 ```json
 {
@@ -193,7 +208,7 @@ This push is sent when someone in the Reservations dashboard or the OPE supplier
 
 `POST https://<LE API host>/api/experiences/webhook/ics` (the same endpoint as Push 1)
 
-This push is sent when ICS operations sets the outcome of a transfer leg on the OPE dashboard. It follows the V2.1 structure: the status sits on the leg it belongs to, and the payload holds one leg. Changing or re-assigning the supplier does not send this push.
+This push is sent when ICS operations sets the outcome of a transfer leg on the OPE dashboard. It follows the V2.2 structure: the status sits on the leg it belongs to, and the payload holds one leg. Changing or re-assigning the supplier does not send this push.
 
 #### `transferStatus` values
 
@@ -208,7 +223,7 @@ These are exactly the four transfer statuses ICS operations sets on the OPE dash
 
 #### Request body
 
-`transferStatus` always arrives alone: root `number` + `voucherCode`, then exactly one leg with only `id`, `voucherCode` and `transferStatus`.
+`transferStatus` always arrives alone: the root booking key (`orderId` + `number`, or `number` + `voucherCode`), then exactly one leg with only `id`, `voucherCode` and `transferStatus`.
 
 ```json
 {
@@ -266,6 +281,16 @@ Both pushes use one endpoint. A real payload only holds the identification keys 
 }
 ```
 
+The same Push 1 for a booking that has an `orderId`: `orderId` replaces root `voucherCode`.
+
+```json
+{
+  "orderId": "3f2a9c1e-7b4d-4e8a-9c2f-1a5b6d7e8f90",
+  "number": "4BCE03",
+  "status": "Confirmed"
+}
+```
+
 ### Push 2: every field
 
 ```json
@@ -282,8 +307,9 @@ Both pushes use one endpoint. A real payload only holds the identification keys 
 
 | Path | Type | When present |
 | --- | --- | --- |
-| `number` | `string` | Always (booking key, part 1) |
-| `voucherCode` | `string` | Always (booking key, part 2): every leg voucher code of the booking, comma-separated |
+| `orderId` | `string` | The booking has an `orderId` (booking key) |
+| `number` | `string` | Always (booking key, part 1 when there is no `orderId`) |
+| `voucherCode` | `string` | The booking has no `orderId` (booking key, part 2): every leg voucher code of the booking, comma-separated |
 | `customer_email_update` | `string` | Email changed: the new email |
 | `status` | `string` | Booking status changed to `Confirmed`, `Cancelled` or `Cancelled with charge` |
 | `customer_phone` | `string` | Customer phone changed |
@@ -447,6 +473,26 @@ LE has two bookings with `number` `TEST-V21-001`. Only one of them has a leg wit
 }
 ```
 
+#### H. Booking identified by `orderId`
+
+The booking was received with `orderId` in V2.2. LE finds it by `orderId` alone, even if another booking shares `number` `TEST-V21-001`.
+
+```json
+{
+  "orderId": "11111111-aaaa-4bbb-8ccc-000000000002",
+  "number": "TEST-V21-001",
+  "transfer_information": {
+    "legs": [
+      {
+        "id": "aaaa2222-bbbb-cccc-dddd-eeeeffff0009",
+        "voucherCode": "JS0002AA",
+        "pickUpTime": "09:15"
+      }
+    ]
+  }
+}
+```
+
 #### cURL
 
 ```bash
@@ -464,7 +510,7 @@ curl -X POST https://<LE API host>/api/experiences/webhook/ics \
 
 ## Expected responses from LE
 
-LE replies in the same format our V2.1 API uses, so both sides log errors the same way. Any `2xx` counts as delivered. LE replies within about 10 seconds.
+LE replies in the same format our V2.2 API uses, so both sides log errors the same way. Any `2xx` counts as delivered. LE replies within about 10 seconds.
 
 **200 OK**: update applied, including when a leg was not matched (LE alerts CS)
 
@@ -490,9 +536,9 @@ LE replies in the same format our V2.1 API uses, so both sides log errors the sa
 }
 ```
 
-**404 Not Found**: no booking matches `number` + `voucherCode`. Same body shape as 422. An unknown leg is not a 404 (see *How LE should read the data*, step 4).
+**404 Not Found**: no booking matches `orderId`, or `number` + `voucherCode` when there is no `orderId`. Same body shape as 422. An unknown leg is not a 404 (see *How LE should read the data*, step 4).
 
-**409 Conflict**: `number` + `voucherCode` still match 2+ bookings. Same body shape as 422.
+**409 Conflict**: `number` + `voucherCode` still match 2+ bookings (payloads without `orderId` only). Same body shape as 422.
 
 **401 Unauthorized**: missing or wrong token. Nothing is recorded on LE's side.
 
