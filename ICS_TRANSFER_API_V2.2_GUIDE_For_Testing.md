@@ -10,7 +10,7 @@
 |------|----------|----------|
 | `orderId` (booking-complete) | — | New, optional root field. When sent, it identifies the booking together with `number` ([Booking matching](#booking-matching)) |
 | Booking matching | `number` + customer name + phone | 1. Booking already stored with this `orderId` and `number`. 2. Otherwise the 2.1 rules, skipping bookings that already belong to another `orderId` |
-| Cancel endpoint | `number` (+ `voucherCode`) | `orderId` alone is enough. If `orderId` is found, `number` / `voucherCode` / `customer_email` are ignored. If not found, the 2.1 flow runs on `number` ([4.1](#41-request-body-json)) |
+| Cancel endpoint | `number` (+ `voucherCode`) | Keys are used in this order: `orderId` > `number` > `voucherCode` > `customer_email`. `orderId` alone is enough: if it is found, `number` / `voucherCode` / `customer_email` are ignored. If not found, the 2.1 flow runs on `number` ([4.1](#41-request-body-json)) |
 | Bookings created before 2.2 | — | Have no `orderId`. They keep matching by `number` as before, and get the `orderId` the next time `booking-complete` is sent with one |
 | Push to LE ([LE_APP_PUSH_DATA_API.md](LE_APP_PUSH_DATA_API.md)) | `number` + `voucherCode` | `orderId` when the booking has one; otherwise `number` + `voucherCode` |
 
@@ -403,6 +403,15 @@ Unlike V1, where the arrival/departure objects were merged field-by-field, V2 tr
 
 Cancels an entire ICS transfer order by `orderId` (rev. 2.2) or by booking `number`. To cancel a single leg/car, resend `booking-complete` without that leg instead (see Update Semantics above).
 
+**Key priority: `orderId` > `number` > `voucherCode` > `customer_email`.** Each key is only used when the keys before it cannot identify exactly one booking:
+
+| Step | Key | Used when | Result |
+|------|-----|-----------|--------|
+| 1 | `orderId` | Sent | A booking has it → that booking is cancelled, the other keys are ignored. No booking has it → step 2 (or `404` if `number` is missing) |
+| 2 | `number` | Step 1 did not decide | Bookings with this `number`, minus bookings that hold a different `orderId`. One booking and no `voucherCode` → cancelled. None → `404` |
+| 3 | `voucherCode` | Sent | Must match a leg of the booking, even when `number` gives one booking. Picks the booking among those sharing the `number`. No match → `404`, still 2+ → `409`. `customer_email` is then ignored |
+| 4 | `customer_email` (deprecated) | No `voucherCode` and `number` gives 2+ bookings | Kept for bookings created before 2.2 and clients still on the old payload. Exactly one booking with this email → cancelled, otherwise `409` |
+
 **Rev. 2.2: `orderId` first.** When `orderId` is sent and a booking has it, that booking is cancelled; `number`, `voucherCode` and `customer_email` are not used. When no booking has the `orderId` (a booking created before 2.2 that never received it), the flow below runs on `number`, skipping bookings that already belong to a different `orderId`. `orderId` without `number` that matches nothing returns `404`.
 
 `voucherCode` carries one or more of the leg voucher codes you sent in `legs[].voucherCode` (each leg has one code). It is needed when the same `number` exists on more than one booking (different customers), and when it is sent it is always checked: at least one code must belong to a leg of the booking, even if `number` matches a single booking. This protects against cancelling the wrong booking when a wrong `number` is sent.
@@ -481,7 +490,7 @@ When one booking is identified:
 |--------|------|
 | `401`  | Token invalid or missing |
 | `404`  | No booking with this `orderId` (and no `number` sent), no booking with this `number`, or `voucherCode` was sent and no leg matches it |
-| `409`  | Cannot identify one booking — send `orderId`, or `voucherCode` / a more specific one (the deprecated `customer_email` did not match exactly one booking) |
+| `409`  | Cannot identify one booking — send `orderId`, or `voucherCode` / a more specific one (the deprecated `customer_email` did not match exactly one booking). Also when the same `orderId` is stored on 2+ active bookings (`"orderId '…' matches 2 bookings"`) |
 | `422`  | Both `orderId` and `number` missing |
 
 **`422 Unprocessable Entity`** — both `orderId` and `number` missing:
@@ -835,7 +844,16 @@ A hotel-to-hotel transfer is sent as a normal leg with `isInterHotel: true`, per
 
 ## 8. Cancel Booking Example
 
-Cancel by `number` only (works when the number belongs to one booking):
+Cancel by `orderId` (rev. 2.2, recommended). `number` + `voucherCode` are the fallback for a booking that was created before 2.2 and never received the `orderId`:
+
+```bash
+curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
+  -H "Authorization: Bearer <ics_api_token>" \
+  -H "Content-Type: application/json" \
+  -d '{ "orderId": "3f2a9c1e-7b4d-4e8a-9c2f-1a5b6d7e8f90", "number": "B2024-VN-9988", "voucherCode": "7SNWFY9S" }'
+```
+
+Bookings created before 2.2 without an `orderId`: cancel by `number` only (works when the number belongs to one booking):
 
 ```bash
 curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webhook/cancel \
