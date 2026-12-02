@@ -13,6 +13,7 @@
 | Cancel endpoint | `number` (+ `voucherCode`) | Keys are used in this order: `orderId` > `number` > `voucherCode` > `customer_email`. `orderId` alone is enough: if it is found, `number` / `voucherCode` / `customer_email` are ignored. If not found, the 2.1 flow runs on `number` ([4.1](#41-request-body-json)) |
 | Bookings created before 2.2 | — | Have no `orderId`. They keep matching by `number` as before, and get the `orderId` the next time `booking-complete` is sent with one |
 | Push to LE ([LE_APP_PUSH_DATA_API.md](LE_APP_PUSH_DATA_API.md)) | `number` + `voucherCode` | `orderId` when the booking has one; otherwise `number` + `voucherCode` |
+| Push delivery to LE | Retried with backoff (1 min → hourly, up to 28 attempts) | A failed push (timeout, connection error, `429`, `5xx`) is retried **10 seconds** later, at most **twice** (3 attempts in total); `4xx` is not retried. Tourchain sends at most **30 updates per minute**, in order per booking. An update still failing is flagged on the ICS dashboards, and ICS staff press **Retry** to resend the **full current booking data** ([LE_APP_PUSH_DATA_API.md](LE_APP_PUSH_DATA_API.md#update-semantics-and-value-formats)) |
 
 **Send `orderId` on every `booking-complete` and `cancel` from now on**, and keep it unchanged for the life of the order.
 

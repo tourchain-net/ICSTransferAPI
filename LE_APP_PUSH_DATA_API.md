@@ -1,6 +1,6 @@
 # Tourchain → Luxury Escapes App: Push Data API
 
-> **Date:** 2026-11-05 · **Updated:** 2026-12-01 (rev. 2.2: booking identified by `orderId` when Tourchain has it, otherwise by `number` + `voucherCode`; leg by `legs[].voucherCode`; `customer_email` is no longer sent; LE webhook rules of 2026-11-27 applied)
+> **Date:** 2026-11-05 · **Updated:** 2026-12-02 (retry 3 attempts 10 s apart, max 30 updates/min, Retry resends the original payloads in order); 2026-12-01 (rev. 2.2: booking identified by `orderId` when Tourchain has it, otherwise by `number` + `voucherCode`; leg by `legs[].voucherCode`; `customer_email` is no longer sent; LE webhook rules of 2026-11-27 applied)
 > **Content-Type:** `application/json`
 > **Relationship to inbound V2.2:** every payload is a subset of the V2.2 `booking-complete` request, and the booking key is the same as the V2.2 `webhook/cancel` endpoint: `orderId`, or `number` + `voucherCode` for bookings that have no `orderId` (see [ICS_TRANSFER_API_V2.2_GUIDE.md](ICS_TRANSFER_API_V2.2_GUIDE.md)).
 > **Q&A on LE's integration guide:** see [LE_WEBHOOK_QA_RESPONSE.md](LE_WEBHOOK_QA_RESPONSE.md).
@@ -133,6 +133,8 @@ Payloads are **sparse**: apart from the identification keys, a key that is prese
 | Legs in `legs[]` | Only legs with at least one changed field | The complete set of legs |
 | A leg missing from `legs[]` | Unchanged. **Never** a cancellation | Cancelled |
 | A key missing from an object | Unchanged | Field is optional / defaulted |
+
+**Resend.** When an update could not be delivered (see *Expected responses from LE*), ICS staff resend it from the Tourchain outbound log, one booking at a time (**Retry**) or every failed booking oldest first (**Retry all**). Each undelivered push is sent again with its **original payload**, in the order it was first created, so LE receives the changes in the same order they happened. If the same payload failed more than once, it is sent only once. A failed transfer status (Push 2) is not resent when a later status for that leg was already delivered.
 | Empty string `""` | The value was cleared | Accepted as empty |
 
 Fields that always travel together:
@@ -547,7 +549,7 @@ LE replies in the same format our V2.2 API uses, so both sides log errors the sa
 | Response | What Tourchain does |
 | --- | --- |
 | `2xx` | Marks the update delivered and sends the next update for that booking |
-| `408`, `429`, `5xx`, timeout, connection error | Retries with backoff: 1 min, 5 min, 15 min, 1 h, then hourly. Stops after 28 attempts in total (about one day), then flags the update for ICS support. Each retry sends the same payload |
-| `400`, `401`, `403`, `404`, `409`, `422` | No retry. The update is flagged for ICS support to review and resend by hand |
+| `408`, `429`, `5xx`, timeout, connection error | Retries 10 seconds later, at most twice (3 attempts in total). Each retry sends the same payload. If all 3 fail, the booking is listed as failed for ICS staff until they resend it with **Retry** (original payload, see *Update semantics*) |
+| `400`, `401`, `403`, `404`, `409`, `422` | No retry. The booking is listed as failed for ICS staff to review and resend with **Retry** |
 
-LE treats only `5xx` and timeouts as temporary and does not return `408` or `429`, so the two policies match. Request timeout is 30 seconds.
+LE treats only `5xx` and timeouts as temporary and does not return `408` or `429`, so the two policies match. Request timeout is 30 seconds. Tourchain sends at most 30 updates per minute and keeps them in order per booking.
