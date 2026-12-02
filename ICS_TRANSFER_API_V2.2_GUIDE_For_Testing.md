@@ -335,6 +335,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
   -H "Content-Type: application/json" \
   -d '{
     "number": "B2024-VN-9988",
+    "orderId": "3f2a9c1e-7b4d-4e8a-9c2f-1a5b6d7e8f90",
     "stopFollowUpButton": true,
     "customer_email": "nguyen.van.a@gmail.com",
     "customer_given_name": "Van A",
@@ -610,6 +611,7 @@ curl -X POST https://trial-dev.tourchain.net/b2badminapi/api/v2/IcsTransfer/webh
   -H "Content-Type: application/json" \
   -d '{
     "number": "B2024-VN-9988",
+    "orderId": "3f2a9c1e-7b4d-4e8a-9c2f-1a5b6d7e8f90",
     "stopFollowUpButton": true,
     "customer_email": "nguyen.van.a@gmail.com",
     "customer_given_name": "Van A",
@@ -697,6 +699,7 @@ Leg count is not fixed and there is no 1:1 pairing requirement — a booking can
 ```json
 {
   "number": "7F4DA7",
+  "orderId": "7c1d9e4b-2a6f-4b8d-8e3c-5f7a9b1d3e26",
   "stopFollowUpButton": true,
   "customer_email": "group@example.com",
   "customer_given_name": "Group",
@@ -932,6 +935,8 @@ When a booking is processed, the following fields from the request are persisted
 ## 10. Recommended Test Scenarios
 
 Run the scenarios in order — later scenarios depend on the state created by earlier ones. Scenarios 1–8, 13–14, 16–18 and 21–22 use booking `TEST-V21-001`; scenarios 9–10 and 15 use `TEST-V21-002`; scenario 19 uses `TEST-V21-003`.
+
+Scenarios 1–22 omit `orderId` on purpose: they check that bookings created before 2.2 keep the 2.1 behaviour. Scenario 26 relies on the Scenario 1 booking having no `orderId`. The `orderId` scenarios are in [section 11](#11-rev-22-scenarios-orderid).
 
 | # | Scenario | How to Test | Expected Result |
 |---|----------|-------------|-----------------|
