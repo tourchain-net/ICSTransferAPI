@@ -20,7 +20,7 @@ Tourchain will push two kinds of updates back to Luxury Escapes (LE). Each paylo
 
 - Root `orderId` is the same value LE sends as `orderId` in V2.2 `booking-complete` and `webhook/cancel`.
 - Root `voucherCode` is not in the `booking-complete` request, but it is the same key, with the same format, that LE already sends to our `POST /api/v2/IcsTransfer/webhook/cancel` endpoint. It is sent in every payload, also when `orderId` is sent, so LE can still match the booking by `number` + `voucherCode` if it does not know the `orderId`.
-- The only other keys that are not in the V2.2 requests are `customer_email_update`, `legs[].pickUpTime` and `legs[].transferStatus`.
+- The only other keys that are not in the V2.2 requests are `customer_email_update`, `legs[].pickUpTime`, `legs[].transferStatus` and the V2.3 keys `legs[].icsNotes`, `legs[].pickUpDate` and `transfer_information.internalNotes`.
 - `customer_email` is **not** sent. In V2.2 it is optional and never used to match a booking, so Tourchain may not even have one.
 
 Re-assigning a supplier inside ICS does not trigger either push. LE only hears about changes that affect the guest.
@@ -179,6 +179,9 @@ This push is sent when someone in the Reservations dashboard or the OPE supplier
 | Email address | `customer_email_update` | New email. LE alerts CS |
 | Guest name | `transfer_information.fullname` | As in V2.2. LE alerts CS |
 | Notes | `transfer_information.legs[].notes` | Per leg, as in V2.2 |
+| ICS notes for the customer | `transfer_information.legs[].icsNotes` | **V2.3.** ICS information for the customer about that car (e.g. `"Exit B, Gate 4"`). `""` = cleared |
+| Pickup date | `transfer_information.legs[].pickUpDate` | **V2.3.** `"YYYY-MM-DD"`, date ICS sends the car to pick the guest up. `""` = cleared |
+| Internal notes for LE CS | `transfer_information.internalNotes` | **V2.3.** ICS remarks for LE customer service, whole booking. Not for the customer. `""` = cleared |
 
 #### Request body
 
@@ -266,6 +269,7 @@ Both pushes use one endpoint. A real payload only holds the identification keys 
     "phone": "418302099",
     "babyCarSeat": 1,
     "boosterSeat": 1,
+    "internalNotes": "Guest asked twice about the booster seat, please confirm with them.",
     "legs": [
       {
         "id": "11111111-2222-3333-4444-555555555555",
@@ -274,6 +278,8 @@ Both pushes use one endpoint. A real payload only holds the identification keys 
         "time": "14:05",
         "flightNumber": "QF43",
         "pickUpTime": "14:45",
+        "pickUpDate": "2026-11-05",
+        "icsNotes": "Driver waits at Exit B, Gate 4 with a name sign.",
         "adults": 2,
         "children": 1,
         "pickUpDescription": "Bali Denpasar International Airport (DPS)",
@@ -334,6 +340,9 @@ The same Push 1 for a booking that has **no** `orderId`: `orderId` is left out, 
 | `transfer_information.legs[].pickUpDescription` | `string` | Leg pick-up point changed |
 | `transfer_information.legs[].dropOffDescription` | `string` | Leg drop-off point changed |
 | `transfer_information.legs[].notes` | `string` | Leg notes changed (`""` = cleared) |
+| `transfer_information.legs[].icsNotes` | `string` | V2.3: ICS notes for the customer changed (`""` = cleared) |
+| `transfer_information.legs[].pickUpDate` | `string` `YYYY-MM-DD` | V2.3: pick-up date changed (`""` = cleared) |
+| `transfer_information.internalNotes` | `string` | V2.3: internal notes for LE CS changed (`""` = cleared) |
 | `transfer_information.legs[].transferStatus` | `string` | Push 2 only: `confirmed`, `cancelled`, `no-show` or `go-show`. Sent alone, exactly one leg per payload |
 
 These are all the keys Tourchain can send. Any other key, and `null`, is never sent.
